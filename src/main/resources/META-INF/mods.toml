@@ -12,9 +12,8 @@ logoFile="starlightarmada.png"
 credits="Thanks to the Minecraft Forge team!"
 authors="${mod_authors}"
 description='''
-A starter mod that adds starlight-themed materials and blocks.
-Includes the Starlight Shard, glowing Starlight Ore and the Starlight Block,
-plus a dedicated creative tab.
+A clean starter skeleton for a Minecraft Forge mod on 1.20.1.
+No gameplay content yet - ready for your own items, blocks and features.
 '''
 
 [[dependencies.starlightarmada]]
