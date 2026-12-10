@@ -2,64 +2,71 @@
 
 [![Build](https://github.com/Python121212/Starlight-Armada/actions/workflows/build.yml/badge.svg)](https://github.com/Python121212/Starlight-Armada/actions/workflows/build.yml)
 
-Minecraft **1.20.1 / Forge 47.x** 向けModプロジェクトの雛形（スケルトン）です。  
-ゲームコンテンツはまだ入っていません — この構成のまま自由に開発を始められます。
+Minecraft **1.20.1 / Forge 47.x** 向けMod。船や宇宙戦艦を建造して宇宙へ飛び立ち、マルチプレイで戦うことが最終目標です。  
+A starlight-themed Minecraft Forge mod for 1.20.1 — long-term goal: physics ships, seamless space travel, multiplayer planetary battles.
 
-A clean starter skeleton for a Minecraft Forge 1.20.1 mod, with GitHub Actions CI/CD.
+## 現在の機能 / Current features
+
+### 🔧 Physics Assembler（物理アセンブラ）
+
+ブロックを**物理演算オブジェクト**に変換するコアアイテムです（[Create Aeronautics の Physics Assembler](https://www.youtube.com/watch?v=PHzuKFBk9SA) を参考にした機能設計）。
+
+| 操作 | 動作 |
+| --- | --- |
+| ブロックに**右クリック** | そのブロックが**物理ボディ化**（重力で落下・攻撃で押せる） |
+| 物理ボディに隣接するブロックを右クリック | そのブロックが**合体**し、1つのオブジェクトとして振る舞う（ブロックを橋渡しすれば物理ボディ同士も統合） |
+| 物理ボディを**右クリック**（アセンブラ所持中） | 通常ブロックへ**復元** |
+
+- **物理演算**: 重力 / 空気抵抗 / 水の浮力（木は浮き、石は沈む）/ 衝突・反発 / 質量に応じた打撃インパルス
+- **クリエイティブタブ**: 「スターライト・アーマダ」
 
 ## 必要環境 / Requirements
 
-- **JDK 17**（Minecraft 1.20.1 と同じ）
-- Gradle はリポジトリに同梱の **Gradle Wrapper (8.8)** を使用（別途インストール不要）
+- **JDK 17**
+- Gradle は同梱の **Gradle Wrapper (8.8)** を使用
 
 ## ビルド方法 / Building
 
 ```bash
-./gradlew build
-```
-
-成果物: `build/libs/starlightarmada-0.1.0.jar` を `mods/` フォルダへ。
-
-### 開発用ランチ / Dev runs
-
-```bash
+./gradlew build       # 成果物: build/libs/starlightarmada-0.2.0.jar
 ./gradlew runClient   # クライアント起動
-./gradlew runServer   # サーバー起動
 ```
-
-## コンテンツの追加 / Adding content
-
-- **アイテム**: `src/main/java/com/starlightarmada/registry/ModItems.java` に登録例を記載
-- **ブロック**: `src/main/java/com/starlightarmada/registry/ModBlocks.java` に登録例を記載
-- モデル・テクスチャ・言語ファイルは `src/main/resources/assets/starlightarmada/` へ
-- レシピ・ドロップ等は `src/main/resources/data/starlightarmada/` へ
 
 ## GitHub Actions / CI・CD
 
-- **push / PR のたびに** JDK 17 でビルドを実行し、JAR を Actions のアーティファクトとしてアップロード
+- push / PR ごとにビルド → JAR をアーティファクトとしてアップロード
 - Gradle Wrapper の検証（supply-chain 対策）
-- **`v*` タグを push すると** GitHub Release を自動作成し、JAR を添付（gh CLI 使用）
+- `v*` タグの push で **GitHub Release を自動作成**（JAR 添付、gh CLI 使用）
 
-```bash
-# リリースの例
-git tag v0.1.0
-git push origin v0.1.0
-```
+## ロードマップ / Roadmap
 
-→ [Releases](https://github.com/Python121212/Starlight-Armada/releases) から JAR をダウンロードできます。
+1. ✅ **M1**: Physics Assembler + 物理ボディ（本実装）
+2. ⬜ **M2**: 船の建造（船体へのブロック組み込み・乗り物化）
+3. ⬜ **M3**: 地表 → 宇宙のシームレス境界（高度演出・重力変化）
+4. ⬜ **M4**: 宇宙航行 + 惑星システム（LOD天体・着陸・4惑星スポーン分散）
+5. ⬜ **M5**: マルチ同期検証（4人サーバー）
+6. ⬜ **M6**: 戦闘（艦砲・奇襲・惑星破壊）
 
 ## プロジェクト構成 / Project layout
 
 ```
-├── src/main/java/com/starlightarmada/   # Mod本体（Java 17）
-│   ├── StarlightArmada.java             # エントリポイント
-│   └── registry/                        # アイテム・ブロック登録の枠組み
+├── src/main/java/com/starlightarmada/
+│   ├── StarlightArmada.java        # エントリポイント
+│   ├── entity/PhysicsBodyEntity.java   # 物理ボディ（重力・浮力・衝突・打撃）
+│   ├── item/PhysicsAssemblerItem.java  # 物理アセンブラ
+│   ├── physics/                    # ボディデータ・質量計算
+│   ├── registry/                   # アイテム・エンティティ・タブ登録
+│   └── client/                     # クライアント描画（専用サーバーでは非読込）
 ├── src/main/resources/
-│   ├── META-INF/mods.toml               # Modメタデータ
-│   ├── assets/starlightarmada/          # モデル・テクスチャ・言語ファイル（要作成）
-│   └── data/starlightarmada/            # レシピ・ドロップ等（要作成）
-└── .github/workflows/build.yml          # CI（ビルド＆リリース）
+│   ├── META-INF/mods.toml
+│   ├── assets/starlightarmada/     # モデル・テクスチャ・言語
+└── .github/workflows/build.yml     # CI（ビルド＆リリース）
 ```
+
+## 謝辞 / Credits
+
+- Physics Assembler の機能設計の参考: [Create Aeronautics](https://modrinth.com/mod/create-aeronautics)（解説動画: [めねず / Menezu 氏](https://www.youtube.com/watch?v=PHzuKFBk9SA)）
+- 物理ボディ設計のコンセプト参考: [Sable](https://github.com/ryanhcode/sable) by ryanhcode（※ 本実装は Sable のコードを含まない独立実装です。Sable は PolyForm Shield License のため、コードの再利用は行っていません）
 
 ## ライセンス / License
 
