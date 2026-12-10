@@ -1,0 +1,29 @@
+# ---- Gradle ----
+.gradle/
+build/
+out/
+classes/
+
+# ---- Run directories (ForgeGradle) ----
+run/
+run-data/
+
+# ---- IDE ----
+.idea/
+*.iml
+*.ipr
+*.iws
+.classpath
+.project
+.settings/
+bin/
+eclipse/
+.vscode/
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+
+# ---- Logs ----
+logs/
+*.log
