@@ -57,7 +57,6 @@ public class PhysicsBodyEntity extends Entity {
     private static final double STATIC_ANGULAR_THRESHOLD = 0.008D;
     private static final double MAX_SPEED = 3.0D;
     private static final double MAX_ANGULAR_SPEED = 0.3D;
-    private static final double PUNCH_TORQUE_SCALE = 0.010D;
     private static final double CONTACT_TORQUE_SCALE = 0.10D;
 
     /** Server-side body description; clients parse the synced tag instead. */
@@ -484,7 +483,7 @@ public class PhysicsBodyEntity extends Entity {
     // Interaction
     // ------------------------------------------------------------------
 
-    /** Punting the body with an attack launches it away horizontally with a hop. */
+    /** Punting the body rolls it along the ground instead of launching it. */
     @Override
     public boolean hurt(DamageSource source, float amount) {
         if (level().isClientSide) {
@@ -492,31 +491,28 @@ public class PhysicsBodyEntity extends Entity {
         }
         Entity attacker = source.getEntity();
         if (attacker instanceof Player player) {
-            double strength = 0.7D / Math.max(0.9D, body.totalMass());
-
-            // Punt: push away from the player horizontally plus a small hop,
-            // never downward. Heavy bodies barely move.
+            // Rolling shove (Create Aeronautics video behaviour): a small
+            // nudge plus a forward roll — repeated hits tumble the body
+            // along the ground instead of launching it away.
             Vec3 toBody = position().subtract(player.position());
-            Vec3 flat = new Vec3(toBody.x, 0.0D, toBody.z);
-            if (flat.lengthSqr() < 1.0E-4D) {
+            Vec3 dir = new Vec3(toBody.x, 0.0D, toBody.z);
+            if (dir.lengthSqr() < 1.0E-4D) {
                 Vec3 look = player.getLookAngle();
-                flat = new Vec3(look.x, 0.0D, look.z);
+                dir = new Vec3(look.x, 0.0D, look.z);
             }
-            if (flat.lengthSqr() < 1.0E-4D) {
-                flat = new Vec3(0.0D, 0.0D, 1.0D);
+            if (dir.lengthSqr() < 1.0E-4D) {
+                dir = new Vec3(0.0D, 0.0D, 1.0D);
             }
-            Vec3 push = flat.normalize().scale(strength).add(0.0D, strength * 0.35D, 0.0D);
-            setDeltaMovement(getDeltaMovement().add(push));
+            dir = dir.normalize();
 
-            // Off-center hits spin the body: torque = r × push.
-            AABB box = getBoundingBox();
-            double radius = (box.getXsize() + box.getYsize() + box.getZsize()) / 6.0D + 0.25D;
-            Vec3 toAttacker = player.getEyePosition().subtract(position());
-            Vec3 r = toAttacker.lengthSqr() < 1.0E-6D
-                    ? new Vec3(0.0D, radius, 0.0D)
-                    : toAttacker.normalize().scale(radius);
-            Vec3 torque = r.cross(push).scale(PUNCH_TORQUE_SCALE / body.gyrationSquared());
-            angularVelocity = angularVelocity.add(torque);
+            // Small linear nudge; heavy bodies barely move.
+            double mass = Math.max(0.9D, body.totalMass());
+            setDeltaMovement(getDeltaMovement().add(dir.scale(0.14D / mass)));
+
+            // The main effect: roll forward (omega = up x direction).
+            double roll = 0.28D * Math.sqrt(0.25D / body.gyrationSquared());
+            Vec3 rollAxis = new Vec3(0.0D, 1.0D, 0.0D).cross(dir);
+            angularVelocity = angularVelocity.add(rollAxis.scale(roll));
             if (angularVelocity.length() > MAX_ANGULAR_SPEED) {
                 angularVelocity = angularVelocity.normalize().scale(MAX_ANGULAR_SPEED);
             }
