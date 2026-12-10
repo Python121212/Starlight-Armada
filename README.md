@@ -43,6 +43,21 @@ A starlight-themed Minecraft Forge mod for 1.20.1 — long-term goal: physics sh
   "restitution": 0.2
 }
 ```
+
+#### 🛠 デバッグコマンド（バグ調査用・チートON必要）
+
+`/starlightarmada …`（省略形 `/sarm …`）:
+
+| コマンド | 動作 |
+|---|---|
+| `info` | 16ブロック以内の物理ボディの状態表示（質量・速度・回転） |
+| `freeze` | 最寄りの物理ボディの動きを停止（暴走停止） |
+| `reset` | 最寄りの物理ボディを正対に戻して停止（回転バグ修復） |
+| `remove` | 最寄りの物理ボディを削除（ゴースト修復） |
+| `restore` | 強制分解（ブロック復元・空間がふさがっていても実行） |
+| `props <mass\|friction\|restitution> <ブロックID\|#タグ> <値>` | その場で特性上書き（動作調整用） |
+| `clearprops` | 実行時上書きを全消去 |
+| `reload` | データパックの物理プロパティJSONを再読み込み |
 - **クリエイティブタブ**: 「スターライト・アーマダ」
 
 ## 必要環境 / Requirements
