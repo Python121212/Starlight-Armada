@@ -1,6 +1,8 @@
 package com.starlightarmada;
 
 import com.starlightarmada.registry.ModBlocks;
+import com.starlightarmada.registry.ModCreativeTabs;
+import com.starlightarmada.registry.ModEntities;
 import com.starlightarmada.registry.ModItems;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.common.Mod;
@@ -8,6 +10,10 @@ import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 
 /**
  * Starlight Armada - a Minecraft Forge mod for 1.20.1.
+ *
+ * <p>Long-term goal: build ships and space battleships, travel seamlessly
+ * from planets to space, and battle in multiplayer. Current milestone:
+ * the Physics Assembler and physics bodies (M1).</p>
  */
 @Mod(StarlightArmada.MOD_ID)
 public class StarlightArmada {
@@ -18,5 +24,7 @@ public class StarlightArmada {
 
         ModItems.register(modEventBus);
         ModBlocks.register(modEventBus);
+        ModEntities.register(modEventBus);
+        ModCreativeTabs.register(modEventBus);
     }
 }
