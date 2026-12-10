@@ -4,7 +4,6 @@ import com.starlightarmada.StarlightArmada;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.CreativeModeTab;
-import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.registries.DeferredRegister;
@@ -23,7 +22,10 @@ public final class ModCreativeTabs {
                     .title(Component.translatable("itemGroup.starlightarmada"))
                     .icon(() -> new ItemStack(ModItems.PHYSICS_ASSEMBLER.get()))
                     .displayItems((parameters, output) -> output.accept(ModItems.PHYSICS_ASSEMBLER.get()))
-                    .withTabsAfter(CreativeModeTabs.TOOLS_AND_UTILITIES)
+                    // NOTE: no withTabsBefore/After on purpose. Forge's tab sorter chains the
+                    // last vanilla tab to the first mod tab, so an ordering constraint on the
+                    // first mod tab closes a cycle and crashes at startup (CyclePresentException).
+                    // Without a constraint the tab is appended after the vanilla tabs anyway.
                     .build());
 
     public static void register(IEventBus modEventBus) {
