@@ -139,6 +139,15 @@ public class PhysicsBodyEntity extends Entity {
      * @return true when the body was disassembled
      */
     public boolean tryDisassemble() {
+        return disassembleInternal(false);
+    }
+
+    /** Debug/fix command: disassemble even when the target space is blocked. */
+    public boolean forceDisassemble() {
+        return disassembleInternal(true);
+    }
+
+    private boolean disassembleInternal(boolean force) {
         if (level().isClientSide) {
             return true;
         }
@@ -152,10 +161,12 @@ public class PhysicsBodyEntity extends Entity {
             }
             targets.add(target);
         }
-        for (BlockPos target : targets) {
-            BlockState at = level().getBlockState(target);
-            if (!at.isAir() && !at.canBeReplaced()) {
-                return false;
+        if (!force) {
+            for (BlockPos target : targets) {
+                BlockState at = level().getBlockState(target);
+                if (!at.isAir() && !at.canBeReplaced()) {
+                    return false;
+                }
             }
         }
         int i = 0;
@@ -165,6 +176,27 @@ public class PhysicsBodyEntity extends Entity {
         level().playSound(null, blockPosition(), SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.BLOCKS, 0.8F, 0.6F);
         discard();
         return true;
+    }
+
+    /** Debug helper: zero both linear and angular motion. */
+    public void clearMotion() {
+        setDeltaMovement(Vec3.ZERO);
+        angularVelocity = Vec3.ZERO;
+        syncMotion();
+    }
+
+    /** Debug helper: stand the body upright, stop all motion. */
+    public void resetOrientation() {
+        orientation = Quat.IDENTITY;
+        prevOrientation = Quat.IDENTITY;
+        angularVelocity = Vec3.ZERO;
+        setDeltaMovement(Vec3.ZERO);
+        refreshBodyBox();
+        syncMotion();
+    }
+
+    public Vec3 getAngularVelocity() {
+        return angularVelocity;
     }
 
     // ------------------------------------------------------------------
@@ -333,10 +365,10 @@ public class PhysicsBodyEntity extends Entity {
         }
         Entity attacker = source.getEntity();
         if (attacker instanceof Player player) {
-            double strength = 1.7D / Math.max(0.6D, body.totalMass());
+            double strength = 0.7D / Math.max(0.9D, body.totalMass());
 
-            // Punt: push away from the player horizontally plus a hop, never
-            // downward — looking at the ground no longer dunks the body.
+            // Punt: push away from the player horizontally plus a small hop,
+            // never downward. Heavy bodies barely move.
             Vec3 toBody = position().subtract(player.position());
             Vec3 flat = new Vec3(toBody.x, 0.0D, toBody.z);
             if (flat.lengthSqr() < 1.0E-4D) {
@@ -346,7 +378,7 @@ public class PhysicsBodyEntity extends Entity {
             if (flat.lengthSqr() < 1.0E-4D) {
                 flat = new Vec3(0.0D, 0.0D, 1.0D);
             }
-            Vec3 push = flat.normalize().scale(strength).add(0.0D, strength * 0.6D, 0.0D);
+            Vec3 push = flat.normalize().scale(strength).add(0.0D, strength * 0.35D, 0.0D);
             setDeltaMovement(getDeltaMovement().add(push));
 
             // Off-center hits spin the body: torque = r × push.
@@ -428,17 +460,15 @@ public class PhysicsBodyEntity extends Entity {
     }
 
     private void syncMotion() {
-        if (tickCount % 2 == 0) {
-            CompoundTag rot = new CompoundTag();
-            rot.putDouble("qx", orientation.x());
-            rot.putDouble("qy", orientation.y());
-            rot.putDouble("qz", orientation.z());
-            rot.putDouble("qw", orientation.w());
-            rot.putDouble("avx", angularVelocity.x);
-            rot.putDouble("avy", angularVelocity.y);
-            rot.putDouble("avz", angularVelocity.z);
-            this.entityData.set(DATA_ROT, rot);
-        }
+        CompoundTag rot = new CompoundTag();
+        rot.putDouble("qx", orientation.x());
+        rot.putDouble("qy", orientation.y());
+        rot.putDouble("qz", orientation.z());
+        rot.putDouble("qw", orientation.w());
+        rot.putDouble("avx", angularVelocity.x);
+        rot.putDouble("avy", angularVelocity.y);
+        rot.putDouble("avz", angularVelocity.z);
+        this.entityData.set(DATA_ROT, rot);
     }
 
     @Override

@@ -84,6 +84,7 @@ public final class BlockPhysicsProperties {
     }
 
     private static volatile List<Override> overrides = List.of();
+    private static volatile List<Override> runtime = List.of();
 
     private BlockPhysicsProperties() {
     }
@@ -95,40 +96,54 @@ public final class BlockPhysicsProperties {
         overrides = List.copyOf(sorted);
     }
 
+    /** Debug command: add an override at runtime (wins over datapack values). */
+    public static void addRuntimeOverride(Override o) {
+        List<Override> next = new ArrayList<>(runtime);
+        next.add(o);
+        runtime = List.copyOf(next);
+    }
+
+    /** Debug command: drop all runtime overrides. */
+    public static void clearRuntimeOverrides() {
+        runtime = List.of();
+    }
+
+    private static Double lookup(BlockState state, java.util.function.Function<Override, Double> get) {
+        Double v = null;
+        for (Override o : overrides) {
+            Double value = get.apply(o);
+            if (value != null && o.matches(state)) {
+                v = value;
+            }
+        }
+        for (Override o : runtime) {
+            Double value = get.apply(o);
+            if (value != null && o.matches(state)) {
+                v = value;
+            }
+        }
+        return v;
+    }
+
     // ------------------------------------------------------------------
     // Public lookups
     // ------------------------------------------------------------------
 
     /** Mass of one cubic block (1.0 = the official "normal" class). */
     public static double massOf(BlockState state, BlockGetter level, net.minecraft.core.BlockPos pos) {
-        Double v = null;
-        for (Override o : overrides) {
-            if (o.mass() != null && o.matches(state)) {
-                v = o.mass();
-            }
-        }
+        Double v = lookup(state, Override::mass);
         return v != null ? v : builtinMass(state, level, pos);
     }
 
     /** Surface friction (0 = frictionless ice, 1.65 = sticky, 1.0 = standard). */
     public static double frictionOf(BlockState state, BlockGetter level, net.minecraft.core.BlockPos pos) {
-        Double v = null;
-        for (Override o : overrides) {
-            if (o.friction() != null && o.matches(state)) {
-                v = o.friction();
-            }
-        }
+        Double v = lookup(state, Override::friction);
         return v != null ? v : builtinFriction(state);
     }
 
     /** Restitution (bounciness), 0..1. */
     public static double restitutionOf(BlockState state, BlockGetter level, net.minecraft.core.BlockPos pos) {
-        Double v = null;
-        for (Override o : overrides) {
-            if (o.restitution() != null && o.matches(state)) {
-                v = o.restitution();
-            }
-        }
+        Double v = lookup(state, Override::restitution);
         return v != null ? v : builtinRestitution(state);
     }
 
