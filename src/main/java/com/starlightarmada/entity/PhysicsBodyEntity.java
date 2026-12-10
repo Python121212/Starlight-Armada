@@ -49,16 +49,16 @@ public class PhysicsBodyEntity extends Entity {
     private static final double GRAVITY = 0.045D;
     private static final double AIR_DRAG = 0.995D;
     private static final double WATER_DRAG = 0.86D;
-    private static final double WATER_BUOYANCY = 0.022D;
+    private static final double WATER_BUOYANCY = 0.095D;
     private static final double MIN_BOUNCE_SPEED = 0.03D;
-    private static final double AIR_ANGULAR_DRAG = 0.988D;
-    private static final double WATER_ANGULAR_DRAG = 0.90D;
+    private static final double AIR_ANGULAR_DRAG = 0.975D;
+    private static final double WATER_ANGULAR_DRAG = 0.85D;
     private static final double STATIC_LINEAR_THRESHOLD = 0.012D;
-    private static final double STATIC_ANGULAR_THRESHOLD = 0.004D;
+    private static final double STATIC_ANGULAR_THRESHOLD = 0.008D;
     private static final double MAX_SPEED = 3.0D;
-    private static final double MAX_ANGULAR_SPEED = 0.5D;
-    private static final double PUNCH_TORQUE_SCALE = 0.04D;
-    private static final double CONTACT_TORQUE_SCALE = 0.5D;
+    private static final double MAX_ANGULAR_SPEED = 0.3D;
+    private static final double PUNCH_TORQUE_SCALE = 0.010D;
+    private static final double CONTACT_TORQUE_SCALE = 0.10D;
 
     /** Server-side body description; clients parse the synced tag instead. */
     private BodyData body = BodyData.load(new CompoundTag());
@@ -233,10 +233,10 @@ public class PhysicsBodyEntity extends Entity {
 
         // ground friction: slides decay by material, then static friction sticks
         if (onGround()) {
-            double slide = 1.0D - Mth.clamp(friction * 0.45D, 0.15D, 0.55D);
+            double slide = 1.0D - Mth.clamp(friction * 0.45D, 0.0D, 0.55D);
             vx *= slide;
             vz *= slide;
-            angularVelocity = angularVelocity.scale(1.0D - Mth.clamp(friction * 0.22D, 0.08D, 0.4D));
+            angularVelocity = angularVelocity.scale(1.0D - Mth.clamp(friction * 0.22D, 0.0D, 0.4D));
             if (vx * vx + vz * vz < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD) {
                 vx = 0.0D;
                 vz = 0.0D;
@@ -325,7 +325,7 @@ public class PhysicsBodyEntity extends Entity {
     // Interaction
     // ------------------------------------------------------------------
 
-    /** Punting the body with an attack applies an impulse and a spin. */
+    /** Punting the body with an attack launches it away horizontally with a hop. */
     @Override
     public boolean hurt(DamageSource source, float amount) {
         if (level().isClientSide) {
@@ -333,8 +333,20 @@ public class PhysicsBodyEntity extends Entity {
         }
         Entity attacker = source.getEntity();
         if (attacker instanceof Player player) {
-            double strength = 1.25D / Math.max(0.5D, body.totalMass());
-            Vec3 push = player.getLookAngle().scale(strength).add(0.0D, strength * 0.35D, 0.0D);
+            double strength = 1.7D / Math.max(0.6D, body.totalMass());
+
+            // Punt: push away from the player horizontally plus a hop, never
+            // downward — looking at the ground no longer dunks the body.
+            Vec3 toBody = position().subtract(player.position());
+            Vec3 flat = new Vec3(toBody.x, 0.0D, toBody.z);
+            if (flat.lengthSqr() < 1.0E-4D) {
+                Vec3 look = player.getLookAngle();
+                flat = new Vec3(look.x, 0.0D, look.z);
+            }
+            if (flat.lengthSqr() < 1.0E-4D) {
+                flat = new Vec3(0.0D, 0.0D, 1.0D);
+            }
+            Vec3 push = flat.normalize().scale(strength).add(0.0D, strength * 0.6D, 0.0D);
             setDeltaMovement(getDeltaMovement().add(push));
 
             // Off-center hits spin the body: torque = r × push.
