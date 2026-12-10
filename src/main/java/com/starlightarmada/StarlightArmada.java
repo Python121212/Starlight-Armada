@@ -1,9 +1,12 @@
 package com.starlightarmada;
 
+import com.starlightarmada.physics.PhysicsPropertiesLoader;
 import com.starlightarmada.registry.ModBlocks;
 import com.starlightarmada.registry.ModCreativeTabs;
 import com.starlightarmada.registry.ModEntities;
 import com.starlightarmada.registry.ModItems;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.AddReloadListenerEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
@@ -26,5 +29,12 @@ public class StarlightArmada {
         ModBlocks.register(modEventBus);
         ModEntities.register(modEventBus);
         ModCreativeTabs.register(modEventBus);
+
+        MinecraftForge.EVENT_BUS.addListener(this::onAddReloadListeners);
+    }
+
+    /** Datapack-driven block physics overrides (data/<ns>/physics_properties/*.json). */
+    private void onAddReloadListeners(AddReloadListenerEvent event) {
+        event.addListener(new PhysicsPropertiesLoader());
     }
 }
