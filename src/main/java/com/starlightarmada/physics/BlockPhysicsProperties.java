@@ -38,4 +38,14 @@ public final class BlockPhysicsProperties {
         if (color == MapColor.WOOD) return 0.25D;
         return 0.15D;
     }
+
+    /** Surface friction of one cubic block, 0..1 (higher grips more, ice is slippery). */
+    public static double frictionOf(BlockState state, net.minecraft.world.level.BlockGetter level, net.minecraft.core.BlockPos pos) {
+        MapColor color = state.getMapColor(level, pos);
+        if (color == MapColor.ICE) return 0.12D;
+        if (color == MapColor.METAL) return 0.35D;
+        if (color == MapColor.SAND) return 0.75D;
+        if (color == MapColor.STONE || color == MapColor.QUARTZ) return 0.7D;
+        return 0.55D;
+    }
 }

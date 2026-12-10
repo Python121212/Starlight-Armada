@@ -2,9 +2,11 @@ package com.starlightarmada.entity;
 
 import com.starlightarmada.physics.BlockPhysicsProperties;
 import com.starlightarmada.physics.BodyData;
+import com.starlightarmada.physics.Quat;
 import com.starlightarmada.registry.ModItems;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
@@ -19,6 +21,7 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -26,18 +29,20 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * A physics body: an assembled cluster of blocks that falls, floats, slides
- * and can be pushed around as a single rigid-ish object.
+ * A physics body: an assembled cluster of blocks that falls, floats, slides,
+ * tumbles and can be pushed around as a single rigid object.
  *
  * <p>Physics here is a compact independent implementation (gravity, drag,
- * buoyancy vs. water, per-axis collision response, impulse on hits) — the
- * rigid-body concepts follow the Sable "sub-level" model, but none of its
- * code is used (Sable is PolyForm Shield licensed and relies on native
- * physics engines).</p>
+ * buoyancy vs. water, per-axis collision response, contact and punch torque,
+ * material friction) — the rigid-body concepts follow the Sable "sub-level"
+ * model and Create Aeronautics contraptions, but none of their code is used
+ * (Sable is PolyForm Shield licensed and relies on native physics engines).</p>
  */
 public class PhysicsBodyEntity extends Entity {
 
     private static final EntityDataAccessor<CompoundTag> DATA_BODY =
+            SynchedEntityData.defineId(PhysicsBodyEntity.class, EntityDataSerializers.COMPOUND_TAG);
+    private static final EntityDataAccessor<CompoundTag> DATA_ROT =
             SynchedEntityData.defineId(PhysicsBodyEntity.class, EntityDataSerializers.COMPOUND_TAG);
 
     // --- tuning constants (per tick, blocks and ticks as units) ---
@@ -45,14 +50,27 @@ public class PhysicsBodyEntity extends Entity {
     private static final double AIR_DRAG = 0.995D;
     private static final double WATER_DRAG = 0.86D;
     private static final double WATER_BUOYANCY = 0.022D;
-    private static final double GROUND_FRICTION = 0.72D;
     private static final double MIN_BOUNCE_SPEED = 0.03D;
+    private static final double AIR_ANGULAR_DRAG = 0.988D;
+    private static final double WATER_ANGULAR_DRAG = 0.90D;
+    private static final double STATIC_LINEAR_THRESHOLD = 0.012D;
+    private static final double STATIC_ANGULAR_THRESHOLD = 0.004D;
+    private static final double MAX_SPEED = 3.0D;
+    private static final double MAX_ANGULAR_SPEED = 0.5D;
+    private static final double PUNCH_TORQUE_SCALE = 0.04D;
+    private static final double CONTACT_TORQUE_SCALE = 0.5D;
 
     /** Server-side body description; clients parse the synced tag instead. */
     private BodyData body = BodyData.load(new CompoundTag());
 
-    // Client-side render cache, keyed by tag identity.
+    // Orientation + angular velocity (world-space), both sides.
+    private Quat orientation = Quat.IDENTITY;
+    private Quat prevOrientation = Quat.IDENTITY;
+    private Vec3 angularVelocity = Vec3.ZERO;
+
+    // Client-side render caches, keyed by tag identity.
     private CompoundTag cachedTag;
+    private CompoundTag cachedRotTag;
     private List<BodyData.Entry> renderCache = List.of();
 
     public PhysicsBodyEntity(EntityType<?> type, Level level) {
@@ -73,50 +91,80 @@ public class PhysicsBodyEntity extends Entity {
         return body;
     }
 
-    /** True when this body already contains the given anchor-relative position. */
+    /** Convert a world position into this body's rotation-aware integer offsets. */
+    private int[] worldToLocal(BlockPos worldPos) {
+        Vec3 rel = Vec3.atCenterOf(worldPos).subtract(position());
+        Vec3 local = orientation.rotateInv(rel);
+        return new int[]{Mth.floor(local.x + 0.5D), Mth.floor(local.y + 0.5D), Mth.floor(local.z + 0.5D)};
+    }
+
+    /** True when this body already contains the given world position. */
     public boolean containsBlock(BlockPos worldPos) {
-        BlockPos anchor = blockPosition();
-        return body.contains(worldPos.getX() - anchor.getX(), worldPos.getY() - anchor.getY(), worldPos.getZ() - anchor.getZ());
+        int[] local = worldToLocal(worldPos);
+        return body.contains(local[0], local[1], local[2]);
     }
 
     /** True when any block of the body is face-adjacent to the given world position. */
     public boolean isAdjacentTo(BlockPos worldPos) {
-        BlockPos anchor = blockPosition();
-        return body.touches(worldPos.getX() - anchor.getX(), worldPos.getY() - anchor.getY(), worldPos.getZ() - anchor.getZ());
+        int[] local = worldToLocal(worldPos);
+        return body.touches(local[0], local[1], local[2]);
     }
 
     /**
      * Absorb one block (and optionally other bodies) so that everything acts
-     * as a single object afterwards.
+     * as a single object afterwards. Offsets are mapped into this body's
+     * rotated local frame.
      */
-    public void absorb(BlockPos worldPos, net.minecraft.world.level.block.state.BlockState state, List<PhysicsBodyEntity> absorbed) {
-        BlockPos anchor = blockPosition();
-        BodyData merged = body.withBlock(
-                worldPos.getX() - anchor.getX(), worldPos.getY() - anchor.getY(), worldPos.getZ() - anchor.getZ(),
-                state, level(), worldPos);
+    public void absorb(BlockPos worldPos, BlockState state, List<PhysicsBodyEntity> absorbed) {
+        int[] local = worldToLocal(worldPos);
+        BodyData merged = body.withBlock(local[0], local[1], local[2], state, level(), worldPos);
         for (PhysicsBodyEntity other : absorbed) {
             if (other == this || other.isRemoved()) {
                 continue;
             }
-            BlockPos otherAnchor = other.blockPosition();
-            merged = merged.union(other.getBody(),
-                    new BlockPos(otherAnchor.getX() - anchor.getX(), otherAnchor.getY() - anchor.getY(), otherAnchor.getZ() - anchor.getZ()));
+            merged = merged.union(
+                    other.getBody().remapped(other.orientation, other.position(), this.orientation, this.position()),
+                    BlockPos.ZERO);
             other.discard();
         }
         setBody(merged);
     }
 
-    /** Turn the body back into static blocks and remove the entity. */
-    public void disassemble() {
+    /**
+     * Turn the body back into static blocks and remove the entity. The body
+     * first "attempts to align to the block grid" (snaps to the nearest
+     * axis-aligned orientation, Create Aeronautics behaviour); if the target
+     * cells are blocked the disassembly fails and the body stays physical.
+     *
+     * @return true when the body was disassembled
+     */
+    public boolean tryDisassemble() {
         if (level().isClientSide) {
-            return;
+            return true;
         }
-        BlockPos anchor = blockPosition();
-        for (BodyData.Entry entry : body.entries()) {
-            level().setBlockAndUpdate(anchor.offset(entry.x(), entry.y(), entry.z()), entry.state());
+        Quat snapped = orientation.snappedToGrid();
+        List<BlockPos> targets = new ArrayList<>(body.size());
+        for (BodyData.Entry e : body.entries()) {
+            Vec3 world = snapped.rotate(new Vec3(e.x(), e.y(), e.z())).add(position());
+            BlockPos target = new BlockPos(Mth.floor(world.x), Mth.floor(world.y), Mth.floor(world.z));
+            if (targets.contains(target)) {
+                return false;
+            }
+            targets.add(target);
+        }
+        for (BlockPos target : targets) {
+            BlockState at = level().getBlockState(target);
+            if (!at.isAir() && !at.canBeReplaced()) {
+                return false;
+            }
+        }
+        int i = 0;
+        for (BodyData.Entry e : body.entries()) {
+            level().setBlockAndUpdate(targets.get(i++), e.state());
         }
         level().playSound(null, blockPosition(), SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.BLOCKS, 0.8F, 0.6F);
         discard();
+        return true;
     }
 
     // ------------------------------------------------------------------
@@ -126,11 +174,25 @@ public class PhysicsBodyEntity extends Entity {
     @Override
     public void tick() {
         super.tick();
+        prevOrientation = orientation;
+
+        // Client: follow the synced motion and integrate omega for smoothness.
         if (level().isClientSide) {
+            CompoundTag rot = this.entityData.get(DATA_ROT);
+            if (rot != cachedRotTag) {
+                cachedRotTag = rot;
+                orientation = new Quat(rot.getDouble("qx"), rot.getDouble("qy"),
+                        rot.getDouble("qz"), rot.getDouble("qw")).normalized();
+                angularVelocity = new Vec3(rot.getDouble("avx"), rot.getDouble("avy"), rot.getDouble("avz"));
+                prevOrientation = orientation;
+            } else if (angularVelocity.lengthSqr() > 1.0E-8D) {
+                orientation = orientation.integrate(angularVelocity);
+            }
             return;
         }
 
         Vec3 velocity = getDeltaMovement();
+        double friction = Mth.clamp(body.averageFriction(), 0.05D, 1.0D);
 
         // gravity
         velocity = velocity.subtract(0.0D, GRAVITY, 0.0D);
@@ -140,13 +202,15 @@ public class PhysicsBodyEntity extends Entity {
             double density = Math.max(0.05D, body.averageDensity());
             double buoyancy = (BlockPhysicsProperties.WATER_DENSITY - density) * WATER_BUOYANCY;
             velocity = velocity.add(0.0D, buoyancy, 0.0D).scale(WATER_DRAG);
+            angularVelocity = angularVelocity.scale(WATER_ANGULAR_DRAG);
         } else {
             velocity = velocity.scale(AIR_DRAG);
+            angularVelocity = angularVelocity.scale(AIR_ANGULAR_DRAG);
         }
 
         setDeltaMovement(velocity);
 
-        // collision-aware move, then per-axis response
+        // collision-aware move, then per-axis response + contact torque
         Vec3 attempted = velocity;
         Vec3 before = position();
         move(MoverType.SELF, attempted);
@@ -155,21 +219,45 @@ public class PhysicsBodyEntity extends Entity {
         double restitution = Mth.clamp(body.averageRestitution(), 0.0D, 1.0D);
         double vx = velocity.x, vy = velocity.y, vz = velocity.z;
         if (Math.abs(actual.x) < Math.abs(attempted.x) - 1.0E-4D) {
+            applyContactTorque(0, vx, velocity, restitution, friction);
             vx = bounce(vx, restitution);
         }
         if (Math.abs(actual.y) < Math.abs(attempted.y) - 1.0E-4D) {
+            applyContactTorque(1, vy, velocity, restitution, friction);
             vy = bounce(vy, restitution);
         }
         if (Math.abs(actual.z) < Math.abs(attempted.z) - 1.0E-4D) {
+            applyContactTorque(2, vz, velocity, restitution, friction);
             vz = bounce(vz, restitution);
         }
-        if (onGround()) {
-            vx *= GROUND_FRICTION;
-            vz *= GROUND_FRICTION;
-        }
-        setDeltaMovement(new Vec3(vx, vy, vz));
 
+        // ground friction: slides decay by material, then static friction sticks
+        if (onGround()) {
+            double slide = 1.0D - Mth.clamp(friction * 0.45D, 0.15D, 0.55D);
+            vx *= slide;
+            vz *= slide;
+            angularVelocity = angularVelocity.scale(1.0D - Mth.clamp(friction * 0.22D, 0.08D, 0.4D));
+            if (vx * vx + vz * vz < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD) {
+                vx = 0.0D;
+                vz = 0.0D;
+            }
+            if (angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD) {
+                angularVelocity = Vec3.ZERO;
+            }
+        }
+
+        Vec3 v = new Vec3(vx, vy, vz);
+        if (v.length() > MAX_SPEED) {
+            v = v.normalize().scale(MAX_SPEED);
+        }
+        setDeltaMovement(v);
+        if (angularVelocity.length() > MAX_ANGULAR_SPEED) {
+            angularVelocity = angularVelocity.normalize().scale(MAX_ANGULAR_SPEED);
+        }
+
+        orientation = orientation.integrate(angularVelocity);
         refreshBodyBox();
+        syncMotion();
     }
 
     private static double bounce(double v, double restitution) {
@@ -177,16 +265,54 @@ public class PhysicsBodyEntity extends Entity {
         return Math.abs(bounced) < MIN_BOUNCE_SPEED ? 0.0D : bounced;
     }
 
-    /** Keep the bounding box in sync with the block cluster extents. */
+    /**
+     * Angular impulse from a collision: the normal impulse acts at the contact
+     * point (offset from the center of mass) and the tangential friction
+     * impulse at the same point, so edge hits and slides tumble the body.
+     */
+    private void applyContactTorque(int axis, double vComp, Vec3 velocity, double restitution, double friction) {
+        if (Math.abs(vComp) < 1.0E-4D) {
+            return;
+        }
+        Vec3 axisVec = axis == 0 ? new Vec3(1.0D, 0.0D, 0.0D)
+                : axis == 1 ? new Vec3(0.0D, 1.0D, 0.0D) : new Vec3(0.0D, 0.0D, 1.0D);
+        Vec3 n = axisVec.scale(-Math.signum(vComp));
+        AABB local = body.localBounds();
+        double half = axis == 0 ? Math.max(-local.minX, local.maxX)
+                : axis == 1 ? Math.max(-local.minY, local.maxY)
+                : Math.max(-local.minZ, local.maxZ);
+        Vec3 r = n.scale(half).subtract(body.centerOfMass());
+        double jn = (1.0D + restitution) * Math.abs(vComp);
+        Vec3 vTangential = velocity.subtract(n.scale(velocity.dot(n)));
+        Vec3 jt = vTangential.scale(-Math.min(1.0D, friction * 0.55D));
+        Vec3 torque = r.cross(n.scale(jn).add(jt)).scale(CONTACT_TORQUE_SCALE / body.gyrationSquared());
+        angularVelocity = angularVelocity.add(torque);
+    }
+
+    /** Keep the bounding box in sync with the rotated block cluster extents. */
     private void refreshBodyBox() {
         if (this.body == null) {
             return;
         }
         AABB local = body.localBounds();
+        double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, minZ = Double.MAX_VALUE;
+        double maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;
+        for (int i = 0; i < 8; i++) {
+            Vec3 corner = orientation.rotate(new Vec3(
+                    (i & 1) == 0 ? local.minX : local.maxX,
+                    (i & 2) == 0 ? local.minY : local.maxY,
+                    (i & 4) == 0 ? local.minZ : local.maxZ));
+            minX = Math.min(minX, corner.x);
+            minY = Math.min(minY, corner.y);
+            minZ = Math.min(minZ, corner.z);
+            maxX = Math.max(maxX, corner.x);
+            maxY = Math.max(maxY, corner.y);
+            maxZ = Math.max(maxZ, corner.z);
+        }
         Vec3 pos = position();
         setBoundingBox(new AABB(
-                pos.x + local.minX, pos.y + local.minY, pos.z + local.minZ,
-                pos.x + local.maxX, pos.y + local.maxY, pos.z + local.maxZ));
+                pos.x + minX, pos.y + minY, pos.z + minZ,
+                pos.x + maxX, pos.y + maxY, pos.z + maxZ));
     }
 
     @Override
@@ -199,7 +325,7 @@ public class PhysicsBodyEntity extends Entity {
     // Interaction
     // ------------------------------------------------------------------
 
-    /** Punting the body with an attack applies an impulse inversely tied to mass. */
+    /** Punting the body with an attack applies an impulse and a spin. */
     @Override
     public boolean hurt(DamageSource source, float amount) {
         if (level().isClientSide) {
@@ -210,6 +336,20 @@ public class PhysicsBodyEntity extends Entity {
             double strength = 1.25D / Math.max(0.5D, body.totalMass());
             Vec3 push = player.getLookAngle().scale(strength).add(0.0D, strength * 0.35D, 0.0D);
             setDeltaMovement(getDeltaMovement().add(push));
+
+            // Off-center hits spin the body: torque = r × push.
+            AABB box = getBoundingBox();
+            double radius = (box.getXsize() + box.getYsize() + box.getZsize()) / 6.0D + 0.25D;
+            Vec3 toAttacker = player.getEyePosition().subtract(position());
+            Vec3 r = toAttacker.lengthSqr() < 1.0E-6D
+                    ? new Vec3(0.0D, radius, 0.0D)
+                    : toAttacker.normalize().scale(radius);
+            Vec3 torque = r.cross(push).scale(PUNCH_TORQUE_SCALE / body.gyrationSquared());
+            angularVelocity = angularVelocity.add(torque);
+            if (angularVelocity.length() > MAX_ANGULAR_SPEED) {
+                angularVelocity = angularVelocity.normalize().scale(MAX_ANGULAR_SPEED);
+            }
+
             level().playSound(null, blockPosition(), SoundEvents.AMETHYST_BLOCK_PLACE, SoundSource.BLOCKS, 0.7F, 0.8F);
             return true;
         }
@@ -222,7 +362,9 @@ public class PhysicsBodyEntity extends Entity {
         if (player.getMainHandItem().is(ModItems.PHYSICS_ASSEMBLER.get())
                 || player.getOffhandItem().is(ModItems.PHYSICS_ASSEMBLER.get())) {
             if (!level().isClientSide) {
-                disassemble();
+                if (!tryDisassemble()) {
+                    player.displayClientMessage(Component.translatable("starlightarmada.cannot_align"), true);
+                }
             }
             return InteractionResult.sidedSuccess(level().isClientSide);
         }
@@ -258,6 +400,11 @@ public class PhysicsBodyEntity extends Entity {
         return renderCache;
     }
 
+    /** Smoothed orientation for rendering. */
+    public Quat getInterpolatedOrientation(float partialTick) {
+        return Quat.nlerp(prevOrientation, orientation, partialTick);
+    }
+
     // ------------------------------------------------------------------
     // Sync + persistence
     // ------------------------------------------------------------------
@@ -265,16 +412,42 @@ public class PhysicsBodyEntity extends Entity {
     @Override
     public void defineSynchedData() {
         this.entityData.define(DATA_BODY, new CompoundTag());
+        this.entityData.define(DATA_ROT, new CompoundTag());
+    }
+
+    private void syncMotion() {
+        if (tickCount % 2 == 0) {
+            CompoundTag rot = new CompoundTag();
+            rot.putDouble("qx", orientation.x());
+            rot.putDouble("qy", orientation.y());
+            rot.putDouble("qz", orientation.z());
+            rot.putDouble("qw", orientation.w());
+            rot.putDouble("avx", angularVelocity.x);
+            rot.putDouble("avy", angularVelocity.y);
+            rot.putDouble("avz", angularVelocity.z);
+            this.entityData.set(DATA_ROT, rot);
+        }
     }
 
     @Override
     public void addAdditionalSaveData(CompoundTag tag) {
         tag.put("body", body.save());
+        tag.putDouble("qx", orientation.x());
+        tag.putDouble("qy", orientation.y());
+        tag.putDouble("qz", orientation.z());
+        tag.putDouble("qw", orientation.w());
+        tag.putDouble("avx", angularVelocity.x);
+        tag.putDouble("avy", angularVelocity.y);
+        tag.putDouble("avz", angularVelocity.z);
     }
 
     @Override
     public void readAdditionalSaveData(CompoundTag tag) {
         this.body = BodyData.load(tag.getCompound("body"));
+        this.orientation = new Quat(tag.getDouble("qx"), tag.getDouble("qy"),
+                tag.getDouble("qz"), tag.getDouble("qw")).normalized();
+        this.prevOrientation = this.orientation;
+        this.angularVelocity = new Vec3(tag.getDouble("avx"), tag.getDouble("avy"), tag.getDouble("avz"));
         this.entityData.set(DATA_BODY, this.body.save());
         refreshBodyBox();
     }
@@ -285,12 +458,12 @@ public class PhysicsBodyEntity extends Entity {
         setBody(data);
     }
 
-    /** All anchor-relative positions currently occupied, as world positions. */
+    /** All body block positions in the world (rotation-aware), as block positions. */
     public List<BlockPos> worldBlocks() {
-        BlockPos anchor = blockPosition();
         List<BlockPos> list = new ArrayList<>(body.size());
         for (BodyData.Entry e : body.entries()) {
-            list.add(anchor.offset(e.x(), e.y(), e.z()));
+            Vec3 world = orientation.rotate(new Vec3(e.x(), e.y(), e.z())).add(position());
+            list.add(new BlockPos(Mth.floor(world.x), Mth.floor(world.y), Mth.floor(world.z)));
         }
         return list;
     }

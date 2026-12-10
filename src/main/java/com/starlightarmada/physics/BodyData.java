@@ -24,14 +24,15 @@ import java.util.Optional;
  * offsets relative to an anchor block, plus derived mass properties.
  *
  * <p>The anchor is the block the body was first created from; the entity
- * position always represents the anchor block's center. Independent
+ * position always represents the anchor block's center. Orientation is
+ * dynamic state and lives in the entity, not here. Independent
  * implementation (clean-room) — design concepts inspired by Sable
  * "sub-levels" and Create Aeronautics physics blocks.</p>
  */
 public final class BodyData {
 
     /** One block inside the body. Offsets are relative to the anchor block. */
-    public record Entry(int x, int y, int z, BlockState state, double mass, double restitution) {
+    public record Entry(int x, int y, int z, BlockState state, double mass, double restitution, double friction) {
         public BlockPos offset() {
             return new BlockPos(x, y, z);
         }
@@ -40,8 +41,11 @@ public final class BodyData {
     private final List<Entry> entries;
     private final double totalMass;
     private final double avgRestitution;
+    private final double avgFriction;
     /** Center of mass in anchor-block-center coordinates. */
     private final Vec3 centerOfMass;
+    /** Radius-of-gyration squared (blocks²), I/mass — for angular response. */
+    private final double gyrationSquared;
     /** Bounds in anchor-block-center coordinates (entity-relative). */
     private final AABB localBounds;
 
@@ -49,15 +53,17 @@ public final class BodyData {
         this.entries = List.copyOf(entries);
         double mass = 0.0D;
         double rest = 0.0D;
+        double fric = 0.0D;
         double cx = 0.0D, cy = 0.0D, cz = 0.0D;
         int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
         int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
         for (Entry e : this.entries) {
             mass += e.mass();
             rest += e.restitution() * e.mass();
-            cx += e.mass() * (e.x() + 0.5D);
-            cy += e.mass() * (e.y() + 0.5D);
-            cz += e.mass() * (e.z() + 0.5D);
+            fric += e.friction() * e.mass();
+            cx += e.mass() * e.x();
+            cy += e.mass() * e.y();
+            cz += e.mass() * e.z();
             minX = Math.min(minX, e.x());
             minY = Math.min(minY, e.y());
             minZ = Math.min(minZ, e.z());
@@ -70,7 +76,17 @@ public final class BodyData {
         }
         this.totalMass = mass;
         this.avgRestitution = rest / mass;
+        this.avgFriction = fric / mass;
         this.centerOfMass = this.entries.isEmpty() ? Vec3.ZERO : new Vec3(cx / mass, cy / mass, cz / mass);
+        double gyration = 0.0D;
+        for (Entry e : this.entries) {
+            double rx = e.x() - this.centerOfMass.x;
+            double ry = e.y() - this.centerOfMass.y;
+            double rz = e.z() - this.centerOfMass.z;
+            gyration += e.mass() * (rx * rx + ry * ry + rz * rz);
+        }
+        // Floor keeps tiny bodies spinny instead of infinitely heavy to rotate.
+        this.gyrationSquared = Math.max(0.25D, gyration / mass);
         this.localBounds = this.entries.isEmpty()
                 ? new AABB(-0.5D, -0.5D, -0.5D, 0.5D, 0.5D, 0.5D)
                 : new AABB(minX - 0.5D, minY - 0.5D, minZ - 0.5D,
@@ -81,7 +97,8 @@ public final class BodyData {
     public static BodyData single(BlockState state, BlockGetter level, BlockPos pos) {
         return new BodyData(List.of(new Entry(0, 0, 0, state,
                 BlockPhysicsProperties.massOf(state, level, pos),
-                BlockPhysicsProperties.restitutionOf(state, level, pos))));
+                BlockPhysicsProperties.restitutionOf(state, level, pos),
+                BlockPhysicsProperties.frictionOf(state, level, pos))));
     }
 
     /** Union of this body with {@code other}, whose offsets are shifted by {@code shift}. */
@@ -89,7 +106,7 @@ public final class BodyData {
         List<Entry> merged = new ArrayList<>(this.entries);
         for (Entry e : other.entries) {
             merged.add(new Entry(e.x() + shift.getX(), e.y() + shift.getY(), e.z() + shift.getZ(),
-                    e.state(), e.mass(), e.restitution()));
+                    e.state(), e.mass(), e.restitution(), e.friction()));
         }
         return new BodyData(merged);
     }
@@ -99,8 +116,25 @@ public final class BodyData {
         List<Entry> merged = new ArrayList<>(this.entries);
         merged.add(new Entry(x, y, z, state,
                 BlockPhysicsProperties.massOf(state, level, worldPos),
-                BlockPhysicsProperties.restitutionOf(state, level, worldPos)));
+                BlockPhysicsProperties.restitutionOf(state, level, worldPos),
+                BlockPhysicsProperties.frictionOf(state, level, worldPos)));
         return new BodyData(merged);
+    }
+
+    /**
+     * Copy of this body with every offset re-expressed in another body's
+     * local frame — used when two rotated bodies merge.
+     */
+    public BodyData remapped(Quat fromQ, Vec3 fromPos, Quat toQ, Vec3 toPos) {
+        List<Entry> out = new ArrayList<>(entries.size());
+        Vec3 shift = fromPos.subtract(toPos);
+        for (Entry e : entries) {
+            Vec3 world = fromQ.rotate(new Vec3(e.x(), e.y(), e.z())).add(shift);
+            Vec3 local = toQ.rotateInv(world);
+            out.add(new Entry(Mth.floor(local.x + 0.5D), Mth.floor(local.y + 0.5D), Mth.floor(local.z + 0.5D),
+                    e.state(), e.mass(), e.restitution(), e.friction()));
+        }
+        return new BodyData(out);
     }
 
     /** True when any block of this body is face-adjacent to (or at) the anchor-relative position. */
@@ -146,8 +180,17 @@ public final class BodyData {
         return avgRestitution;
     }
 
+    public double averageFriction() {
+        return avgFriction;
+    }
+
     public Vec3 centerOfMass() {
         return centerOfMass;
+    }
+
+    /** I / mass in blocks², floored at 0.25 so tiny bodies still tumble. */
+    public double gyrationSquared() {
+        return gyrationSquared;
     }
 
     public AABB localBounds() {
@@ -168,6 +211,7 @@ public final class BodyData {
             tag.putString("block", ForgeRegistries.BLOCKS.getKey(e.state().getBlock()).toString());
             tag.putDouble("mass", e.mass());
             tag.putDouble("rest", e.restitution());
+            tag.putDouble("fric", e.friction());
             CompoundTag props = new CompoundTag();
             for (Property<?> property : e.state().getBlock().getStateDefinition().getProperties()) {
                 props.putString(property.getName(), String.valueOf(e.state().getValue(property)));
@@ -198,7 +242,8 @@ public final class BodyData {
                 }
             }
             entries.add(new Entry(blockTag.getInt("x"), blockTag.getInt("y"), blockTag.getInt("z"),
-                    state, blockTag.getDouble("mass"), blockTag.getDouble("rest")));
+                    state, blockTag.getDouble("mass"), blockTag.getDouble("rest"),
+                    blockTag.contains("fric") ? blockTag.getDouble("fric") : 0.55D));
         }
         return new BodyData(entries);
     }
