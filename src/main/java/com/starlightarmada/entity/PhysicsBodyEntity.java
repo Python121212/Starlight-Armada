@@ -57,7 +57,7 @@ public class PhysicsBodyEntity extends Entity {
     private static final double STATIC_ANGULAR_THRESHOLD = 0.008D;
     private static final double MAX_SPEED = 3.0D;
     private static final double MAX_ANGULAR_SPEED = 0.3D;
-    private static final double CONTACT_TORQUE_SCALE = 0.10D;
+    private static final double CONTACT_TORQUE_SCALE = 0.18D;
 
     /** Server-side body description; clients parse the synced tag instead. */
     private BodyData body = BodyData.load(new CompoundTag());
@@ -336,6 +336,19 @@ public class PhysicsBodyEntity extends Entity {
         return false;
     }
 
+    /** True when every overlapped block lies below the body's center (floor
+     *  contact) — a wall or step block at center height makes this false. */
+    private boolean overlappedOnlyBelow() {
+        AABB box = getBoundingBox().inflate(-0.02D);
+        double centerY = getY();
+        for (net.minecraft.world.phys.shapes.VoxelShape shape : level().getBlockCollisions(this, box)) {
+            if (shape.bounds().maxY > centerY - 0.05D) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * True only when the body's core is buried inside solid blocks —
      * grazing a wall or a slight clip does not count. This is the trigger
@@ -367,33 +380,29 @@ public class PhysicsBodyEntity extends Entity {
             return;
         }
         if (!isEmbedded()) {
-            // Partial overlap (the half-sunk case): stop the spin and stand
-            // flat — the axis-aligned box is the smallest possible hull.
-            angularVelocity = Vec3.ZERO;
-            Quat flat = orientation.snappedToGrid();
-            orientation = flat;
-            prevOrientation = flat;
-            refreshBodyBox();
-            if (!overlapsSolid()) {
-                lastSafePos = position();
-                return;
-            }
-            // Still overlapping: lift a little — never enough to climb a step.
-            double y0 = getY();
-            for (double lift = 0.05D; lift <= 0.45D; lift += 0.05D) {
-                setPos(getX(), y0 + lift, getZ());
-                if (!overlapsSolid()) {
-                    setDeltaMovement(getDeltaMovement().multiply(1.0D, 0.0D, 1.0D));
-                    lastSafePos = position();
-                    return;
+            // Partial overlap. Rolling bodies dip their rotated hull into
+            // the floor every tick — that contact must RIDE UP, never
+            // flatten (flattening kills the roll).
+            if (overlappedOnlyBelow()) {
+                // Floor contact: ride up on the hull (rolling depenetration).
+                double y0 = getY();
+                for (double lift = 0.025D; lift <= 4.0D; lift += 0.025D) {
+                    setPos(getX(), y0 + lift, getZ());
+                    if (!overlapsSolid()) {
+                        lastSafePos = position();
+                        return;
+                    }
                 }
-            }
-            setPos(getX(), y0, getZ());
-            if (lastSafePos != null) {
-                setPos(lastSafePos.x, lastSafePos.y, lastSafePos.z);
-                if (!overlapsSolid()) {
-                    clearMotion();
-                    return;
+                setPos(getX(), y0, getZ());
+            } else {
+                // Wall-like contact: never lift (that would climb walls or
+                // steps) — roll back to the last free position instead.
+                if (lastSafePos != null) {
+                    setPos(lastSafePos.x, lastSafePos.y, lastSafePos.z);
+                    if (!overlapsSolid()) {
+                        clearMotion();
+                        return;
+                    }
                 }
             }
             return; // retry next tick
