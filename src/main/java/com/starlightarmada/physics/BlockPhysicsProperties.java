@@ -23,7 +23,6 @@ public final class BlockPhysicsProperties {
         MapColor color = state.getMapColor(level, pos);
         if (color == MapColor.WOOD) return 0.6D;
         if (color == MapColor.PLANT || color == MapColor.GRASS) return 0.35D;
-        if (color == MapColor.LEAVES) return 0.2D;
         if (color == MapColor.STONE) return 2.4D;
         if (color == MapColor.METAL) return 3.2D;
         if (color == MapColor.ICE) return 0.9D;
