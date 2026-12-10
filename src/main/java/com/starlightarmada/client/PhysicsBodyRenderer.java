@@ -4,7 +4,7 @@ import com.starlightarmada.entity.PhysicsBodyEntity;
 import com.starlightarmada.physics.BodyData;
 import com.starlightarmada.physics.Quat;
 import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.math.Quaternion;
+import org.joml.Quaternionf;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.block.BlockRenderDispatcher;
 import net.minecraft.client.renderer.entity.EntityRenderer;
@@ -33,7 +33,7 @@ public class PhysicsBodyRenderer extends EntityRenderer<PhysicsBodyEntity> {
                        PoseStack poseStack, MultiBufferSource buffers, int packedLight) {
         Quat q = entity.getInterpolatedOrientation(partialTick);
         poseStack.pushPose();
-        poseStack.mulPose(new Quaternion((float) q.x(), (float) q.y(), (float) q.z(), (float) q.w()));
+        poseStack.mulPose(new Quaternionf((float) q.x(), (float) q.y(), (float) q.z(), (float) q.w()));
         for (BodyData.Entry entry : entity.getRenderEntries()) {
             poseStack.pushPose();
             // Block models span (0,0,0)-(1,1,1); entry offsets are block centers.
