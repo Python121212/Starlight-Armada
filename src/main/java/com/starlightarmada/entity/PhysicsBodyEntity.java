@@ -305,11 +305,7 @@ public class PhysicsBodyEntity extends Entity {
         }
 
         refreshBodyBox();
-        if (isEmbedded()) {
-            unstick();
-        } else {
-            lastSafePos = position();
-        }
+        unstick();
         syncMotion();
     }
 
@@ -358,17 +354,55 @@ public class PhysicsBodyEntity extends Entity {
     }
 
     /**
-     * Anti-sink rescue. First choice: return to the last position that was
-     * free of terrain (no climbing involved). Only when that fails (deep
-     * burial) lift the body straight out, or drop it on the nearest surface.
+     * Terrain-contact repair (a compact stand-in for a rigid-body solver's
+     * contact resolution — Sable resolves this with a native voxel collider).
+     * Any overlap with solid blocks is fixed without ever climbing walls or
+     * steps: 1) flatten the orientation (a tilted box digs into the floor),
+     * 2) a lift of at most 0.45 blocks (a full block step needs 1.0, so it
+     * can never climb one), 3) roll back to the last fully-free position.
+     * Only deep burial gets the hard rescue: lift out or surface drop.
      */
     private void unstick() {
-        if (!isEmbedded()) {
+        if (!overlapsSolid()) {
+            lastSafePos = position();
             return;
         }
+        if (!isEmbedded()) {
+            // Partial overlap (the half-sunk case): stop the spin and stand
+            // flat — the axis-aligned box is the smallest possible hull.
+            angularVelocity = Vec3.ZERO;
+            Quat flat = orientation.snappedToGrid();
+            orientation = flat;
+            prevOrientation = flat;
+            refreshBodyBox();
+            if (!overlapsSolid()) {
+                lastSafePos = position();
+                return;
+            }
+            // Still overlapping: lift a little — never enough to climb a step.
+            double y0 = getY();
+            for (double lift = 0.05D; lift <= 0.45D; lift += 0.05D) {
+                setPos(getX(), y0 + lift, getZ());
+                if (!overlapsSolid()) {
+                    setDeltaMovement(getDeltaMovement().multiply(1.0D, 0.0D, 1.0D));
+                    lastSafePos = position();
+                    return;
+                }
+            }
+            setPos(getX(), y0, getZ());
+            if (lastSafePos != null) {
+                setPos(lastSafePos.x, lastSafePos.y, lastSafePos.z);
+                if (!overlapsSolid()) {
+                    clearMotion();
+                    return;
+                }
+            }
+            return; // retry next tick
+        }
+        // Deep burial (core inside solids): hard rescue.
         if (lastSafePos != null) {
             setPos(lastSafePos.x, lastSafePos.y, lastSafePos.z);
-            if (!isEmbedded()) {
+            if (!overlapsSolid()) {
                 clearMotion();
                 return;
             }
