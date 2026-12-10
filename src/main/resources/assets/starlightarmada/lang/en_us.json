@@ -1,4 +1,5 @@
 {
   "itemGroup.starlightarmada": "Starlight Armada",
-  "item.starlightarmada.physics_assembler": "Physics Assembler"
+  "item.starlightarmada.physics_assembler": "Physics Assembler",
+  "starlightarmada.cannot_align": "Cannot disassemble — the target space is blocked."
 }
