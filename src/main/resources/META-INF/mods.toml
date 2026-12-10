@@ -12,8 +12,9 @@ logoFile="starlightarmada.png"
 credits="Thanks to the Minecraft Forge team!"
 authors="${mod_authors}"
 description='''
-A clean starter skeleton for a Minecraft Forge mod on 1.20.1.
-No gameplay content yet - ready for your own items, blocks and features.
+A starter mod for Minecraft Forge on 1.20.1.
+Includes the Physics Assembler: turn blocks into physics bodies
+with gravity, buoyancy and collision, and assemble them into objects.
 '''
 
 [[dependencies.starlightarmada]]

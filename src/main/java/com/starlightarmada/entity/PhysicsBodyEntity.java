@@ -210,7 +210,7 @@ public class PhysicsBodyEntity extends Entity {
             double strength = 1.25D / Math.max(0.5D, body.totalMass());
             Vec3 push = player.getLookAngle().scale(strength).add(0.0D, strength * 0.35D, 0.0D);
             setDeltaMovement(getDeltaMovement().add(push));
-            level().playSound(null, blockPosition(), SoundEvents.WOOL_PLACE, SoundSource.BLOCKS, 0.7F, 1.1F);
+            level().playSound(null, blockPosition(), SoundEvents.AMETHYST_BLOCK_PLACE, SoundSource.BLOCKS, 0.7F, 0.8F);
             return true;
         }
         return false;
