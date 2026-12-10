@@ -296,13 +296,6 @@ public class PhysicsBodyEntity extends Entity {
 
         orientation = orientation.integrate(angularVelocity);
 
-        // At rest: ease the body flat onto the block grid (official
-        // contraptions settle aligned), which also prevents edge-angles
-        // from clipping into the ground.
-        if (onGround() && v.lengthSqr() < 4.0E-4D && angularVelocity.lengthSqr() < 4.0E-4D) {
-            orientation = Quat.nlerp(orientation, orientation.snappedToGrid(), 0.25D);
-        }
-
         refreshBodyBox();
         unstick();
         syncMotion();
@@ -395,8 +388,33 @@ public class PhysicsBodyEntity extends Entity {
                 }
                 setPos(getX(), y0, getZ());
             } else {
-                // Wall-like contact: never lift (that would climb walls or
-                // steps) — roll back to the last free position instead.
+                // Wall-like contact: push out HORIZONTALLY. Never lifts (so
+                // it can never climb a wall or step) and never teleports the
+                // body back (so it lands and rests where it falls, even
+                // leaning at an angle against terrain).
+                double x0 = getX(), y0 = getY(), z0 = getZ();
+                double best = Double.MAX_VALUE;
+                double bx = x0, bz = z0;
+                int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                for (int[] dir : dirs) {
+                    for (double d = 0.05D; d <= 0.5D; d += 0.05D) {
+                        setPos(x0 + dir[0] * d, y0, z0 + dir[1] * d);
+                        if (!overlapsSolid()) {
+                            if (d < best) {
+                                best = d;
+                                bx = x0 + dir[0] * d;
+                                bz = z0 + dir[1] * d;
+                            }
+                            break;
+                        }
+                    }
+                }
+                setPos(bx, y0, bz);
+                if (best < Double.MAX_VALUE) {
+                    lastSafePos = position();
+                    return;
+                }
+                // Truly wedged (rare): restore the last free position.
                 if (lastSafePos != null) {
                     setPos(lastSafePos.x, lastSafePos.y, lastSafePos.z);
                     if (!overlapsSolid()) {
