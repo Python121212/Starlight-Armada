@@ -73,6 +73,9 @@ public class PhysicsBodyEntity extends Entity {
     private CompoundTag cachedRotTag;
     private List<BodyData.Entry> renderCache = List.of();
 
+    // Server: last position free of terrain embedding (anti-sink fallback).
+    private Vec3 lastSafePos;
+
     public PhysicsBodyEntity(EntityType<?> type, Level level) {
         super(type, level);
     }
@@ -302,7 +305,11 @@ public class PhysicsBodyEntity extends Entity {
         }
 
         refreshBodyBox();
-        unstick();
+        if (isEmbedded()) {
+            unstick();
+        } else {
+            lastSafePos = position();
+        }
         syncMotion();
     }
 
@@ -335,19 +342,43 @@ public class PhysicsBodyEntity extends Entity {
     }
 
     /**
-     * If the body is embedded in solid blocks (e.g. after a punch tumble),
-     * lift it out until it is free; as a last resort drop it on the nearest
-     * surface. Prevents bodies from vanishing into the ground.
+     * True only when the body's core is buried inside solid blocks —
+     * grazing a wall or a slight clip does not count. This is the trigger
+     * for the anti-sink rescue, so normal wall contact never launches the
+     * body up onto ledges it could not climb.
+     */
+    private boolean isEmbedded() {
+        Vec3 pos = position();
+        AABB core = new AABB(pos.x - 0.15D, pos.y - 0.15D, pos.z - 0.15D,
+                pos.x + 0.15D, pos.y + 0.15D, pos.z + 0.15D);
+        for (net.minecraft.world.phys.shapes.VoxelShape ignored : level().getBlockCollisions(this, core)) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Anti-sink rescue. First choice: return to the last position that was
+     * free of terrain (no climbing involved). Only when that fails (deep
+     * burial) lift the body straight out, or drop it on the nearest surface.
      */
     private void unstick() {
-        if (!overlapsSolid()) {
+        if (!isEmbedded()) {
             return;
+        }
+        if (lastSafePos != null) {
+            setPos(lastSafePos.x, lastSafePos.y, lastSafePos.z);
+            if (!isEmbedded()) {
+                clearMotion();
+                return;
+            }
         }
         double startY = getY();
         for (double lift = 0.125D; lift <= 3.2D; lift += 0.125D) {
             setPos(getX(), startY + lift, getZ());
             if (!overlapsSolid()) {
                 setDeltaMovement(getDeltaMovement().multiply(1.0D, 0.0D, 1.0D));
+                lastSafePos = position();
                 return;
             }
         }
@@ -356,6 +387,7 @@ public class PhysicsBodyEntity extends Entity {
                 blockPosition().getX(), blockPosition().getZ());
         setPos(getX(), surface + 0.5D, getZ());
         clearMotion();
+        lastSafePos = position();
     }
 
     /**
@@ -553,12 +585,14 @@ public class PhysicsBodyEntity extends Entity {
         this.angularVelocity = new Vec3(tag.getDouble("avx"), tag.getDouble("avy"), tag.getDouble("avz"));
         this.entityData.set(DATA_BODY, this.body.save());
         refreshBodyBox();
+        this.lastSafePos = this.position();
     }
 
     /** Convenience used by the assembler item. */
     public void placeAt(BlockPos pos, BodyData data) {
         setPos(pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D);
         setBody(data);
+        this.lastSafePos = position();
     }
 
     /** All body block positions in the world (rotation-aware), as block positions. */
