@@ -1,0 +1,32 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="${mod_license}"
+issueTrackerURL="https://github.com/Python121212/Starlight-Armada/issues"
+
+[[mods]]
+modId="${mod_id}"
+version="${mod_version}"
+displayName="${mod_name}"
+displayURL="https://github.com/Python121212/Starlight-Armada"
+logoFile="starlightarmada.png"
+credits="Thanks to the Minecraft Forge team!"
+authors="${mod_authors}"
+description='''
+A starter mod that adds starlight-themed materials and blocks.
+Includes the Starlight Shard, glowing Starlight Ore and the Starlight Block,
+plus a dedicated creative tab.
+'''
+
+[[dependencies.starlightarmada]]
+    modId="forge"
+    mandatory=true
+    versionRange="[47,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.starlightarmada]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="[1.20.1]"
+    ordering="NONE"
+    side="BOTH"

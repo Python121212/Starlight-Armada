@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {
+      "item": "starlightarmada:starlight_block"
+    }
+  ],
+  "result": {
+    "count": 9,
+    "item": "starlightarmada:starlight_shard"
+  }
+}

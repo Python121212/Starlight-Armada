@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "starlightarmada:block/starlight_block"
+    }
+  }
+}
