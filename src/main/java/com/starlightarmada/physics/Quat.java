@@ -63,6 +63,11 @@ public record Quat(double x, double y, double z, double w) {
                 a.w + (bb.w - a.w) * t).normalized();
     }
 
+    /** True when no component is NaN or infinite. */
+    public boolean isFinite() {
+        return Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z) && Double.isFinite(w);
+    }
+
     public static Quat fromAxisAngle(Vec3 axis, double radians) {
         Vec3 n = axis.lengthSqr() < 1.0E-12D ? new Vec3(0.0D, 1.0D, 0.0D) : axis.normalize();
         double s = Math.sin(radians * 0.5D);

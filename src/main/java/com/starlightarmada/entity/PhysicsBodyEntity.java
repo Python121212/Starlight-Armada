@@ -206,6 +206,8 @@ public class PhysicsBodyEntity extends Entity {
     @Override
     public void tick() {
         super.tick();
+
+        sanitizeState();
         prevOrientation = orientation;
 
         // Client: follow the synced motion and integrate omega for smoothness.
@@ -222,6 +224,9 @@ public class PhysicsBodyEntity extends Entity {
             }
             return;
         }
+
+        // Embedded in terrain (leftover from a punch/tumble)? Rescue first.
+        unstick();
 
         Vec3 velocity = getDeltaMovement();
         double friction = Mth.clamp(body.averageFriction(), 0.05D, 1.0D);
@@ -288,13 +293,69 @@ public class PhysicsBodyEntity extends Entity {
         }
 
         orientation = orientation.integrate(angularVelocity);
+
+        // At rest: ease the body flat onto the block grid (official
+        // contraptions settle aligned), which also prevents edge-angles
+        // from clipping into the ground.
+        if (onGround() && v.lengthSqr() < 4.0E-4D && angularVelocity.lengthSqr() < 4.0E-4D) {
+            orientation = Quat.nlerp(orientation, orientation.snappedToGrid(), 0.25D);
+        }
+
         refreshBodyBox();
+        unstick();
         syncMotion();
     }
 
     private static double bounce(double v, double restitution) {
         double bounced = -v * restitution;
         return Math.abs(bounced) < MIN_BOUNCE_SPEED ? 0.0D : bounced;
+    }
+
+    /** Reset any NaN/infinite state that would freeze or hide the body. */
+    private void sanitizeState() {
+        Vec3 v = getDeltaMovement();
+        boolean bad = !orientation.isFinite()
+                || !Double.isFinite(angularVelocity.x) || !Double.isFinite(angularVelocity.y) || !Double.isFinite(angularVelocity.z)
+                || !Double.isFinite(v.x) || !Double.isFinite(v.y) || !Double.isFinite(v.z);
+        if (bad) {
+            orientation = Quat.IDENTITY;
+            prevOrientation = Quat.IDENTITY;
+            angularVelocity = Vec3.ZERO;
+            setDeltaMovement(Vec3.ZERO);
+        }
+    }
+
+    /** True when the collision box overlaps solid world blocks (small margin). */
+    private boolean overlapsSolid() {
+        for (net.minecraft.world.phys.shapes.VoxelShape ignored
+                : level().getBlockCollisions(this, getBoundingBox().inflate(-0.02D))) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * If the body is embedded in solid blocks (e.g. after a punch tumble),
+     * lift it out until it is free; as a last resort drop it on the nearest
+     * surface. Prevents bodies from vanishing into the ground.
+     */
+    private void unstick() {
+        if (!overlapsSolid()) {
+            return;
+        }
+        double startY = getY();
+        for (double lift = 0.125D; lift <= 3.2D; lift += 0.125D) {
+            setPos(getX(), startY + lift, getZ());
+            if (!overlapsSolid()) {
+                setDeltaMovement(getDeltaMovement().multiply(1.0D, 0.0D, 1.0D));
+                return;
+            }
+        }
+        // Last resort: place on the nearest motion-blocking surface.
+        int surface = level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING,
+                blockPosition().getX(), blockPosition().getZ());
+        setPos(getX(), surface + 0.5D, getZ());
+        clearMotion();
     }
 
     /**
