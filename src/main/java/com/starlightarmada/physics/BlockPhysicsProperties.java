@@ -208,10 +208,9 @@ public final class BlockPhysicsProperties {
                 || block instanceof net.minecraft.world.level.block.DiodeBlock
                 || block instanceof net.minecraft.world.level.block.CocoaBlock
                 || block instanceof net.minecraft.world.level.block.SeaPickleBlock
-                || block instanceof net.minecraft.world.level.block.MossCarpetBlock
-                || block instanceof net.minecraft.world.level.block.LilyPadBlock
                 || block instanceof net.minecraft.world.level.block.BigDripleafBlock
                 || block instanceof net.minecraft.world.level.block.TurtleEggBlock
+                || block == Blocks.MOSS_CARPET || block == Blocks.LILY_PAD
                 || block == Blocks.SNOW || block == Blocks.BAMBOO;
     }
 
