@@ -7,10 +7,12 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.registries.ForgeRegistries;
 
@@ -44,8 +46,12 @@ public final class BodyData {
     private final double avgFriction;
     /** Center of mass in anchor-block-center coordinates. */
     private final Vec3 centerOfMass;
-    /** Radius-of-gyration squared (blocks²), I/mass — for angular response. */
+    /** Radius-of-gyration squared (blocks²), I/mass — punch heuristic. */
     private final double gyrationSquared;
+    /** Full inertia tensor about the centre of mass, in the local frame. */
+    private final Mat3 inertiaTensor;
+    /** Inverse of {@link #inertiaTensor}. */
+    private final Mat3 inverseInertiaTensor;
     /** Bounds in anchor-block-center coordinates (entity-relative). */
     private final AABB localBounds;
 
@@ -87,6 +93,38 @@ public final class BodyData {
         }
         // Floor keeps tiny bodies spinny instead of infinitely heavy to rotate.
         this.gyrationSquared = Math.max(0.25D, gyration / mass);
+        // Full 3x3 inertia tensor: each block contributes its solid-box
+        // inertia about its own centre plus the parallel-axis term to the
+        // body centre of mass — the same mass-properties model Sable feeds
+        // its solver (per-block box inertia + outer products).
+        Mat3 tensor = Mat3.ZERO;
+        for (Entry e : this.entries) {
+            double[] b = shapeExtents(e.state());
+            double ex = Math.max(1.0E-3D, b[3] - b[0]);
+            double ey = Math.max(1.0E-3D, b[4] - b[1]);
+            double ez = Math.max(1.0E-3D, b[5] - b[2]);
+            double m = e.mass();
+            double ixx = m / 12.0D * (ey * ey + ez * ez);
+            double iyy = m / 12.0D * (ex * ex + ez * ez);
+            double izz = m / 12.0D * (ex * ex + ey * ey);
+            double rx = e.x() + (b[0] + b[3]) * 0.5D - this.centerOfMass.x;
+            double ry = e.y() + (b[1] + b[4]) * 0.5D - this.centerOfMass.y;
+            double rz = e.z() + (b[2] + b[5]) * 0.5D - this.centerOfMass.z;
+            double d = rx * rx + ry * ry + rz * rz;
+            tensor = tensor.add(new Mat3(
+                    ixx + m * (d - rx * rx), -m * rx * ry, -m * rx * rz,
+                    -m * rx * ry, iyy + m * (d - ry * ry), -m * ry * rz,
+                    -m * rx * rz, -m * ry * rz, izz + m * (d - rz * rz)));
+        }
+        // Anti-hyper-spin floor: no axis easier to spin than the old tuned
+        // single-block response (gyrationSquared 0.25).
+        double floor = 0.25D * mass;
+        tensor = new Mat3(
+                Math.max(tensor.m00(), floor), tensor.m01(), tensor.m02(),
+                tensor.m10(), Math.max(tensor.m11(), floor), tensor.m12(),
+                tensor.m20(), tensor.m21(), Math.max(tensor.m22(), floor));
+        this.inertiaTensor = tensor;
+        this.inverseInertiaTensor = tensor.inverted();
         this.localBounds = this.entries.isEmpty()
                 ? new AABB(-0.5D, -0.5D, -0.5D, 0.5D, 0.5D, 0.5D)
                 : new AABB(minX - 0.5D, minY - 0.5D, minZ - 0.5D,
@@ -193,8 +231,37 @@ public final class BodyData {
         return gyrationSquared;
     }
 
+    /** Inertia tensor about the centre of mass, local frame. */
+    public Mat3 inertiaTensor() {
+        return inertiaTensor;
+    }
+
+    public Mat3 inverseInertiaTensor() {
+        return inverseInertiaTensor;
+    }
+
     public AABB localBounds() {
         return localBounds;
+    }
+
+    /**
+     * Collision-shape extents of one block relative to its block centre:
+     * [minX, minY, minZ, maxX, maxY, maxZ]. Slabs, stairs, fences and other
+     * partial blocks contribute their real box; anything unqueryable counts
+     * as a full cube.
+     */
+    private static double[] shapeExtents(BlockState state) {
+        try {
+            VoxelShape shape = state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+            if (!shape.isEmpty()) {
+                AABB b = shape.bounds();
+                return new double[]{
+                        b.minX - 0.5D, b.minY - 0.5D, b.minZ - 0.5D,
+                        b.maxX - 0.5D, b.maxY - 0.5D, b.maxZ - 0.5D};
+            }
+        } catch (Throwable ignored) {
+        }
+        return new double[]{-0.5D, -0.5D, -0.5D, 0.5D, 0.5D, 0.5D};
     }
 
     // ------------------------------------------------------------------
