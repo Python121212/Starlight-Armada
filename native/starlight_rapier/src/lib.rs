@@ -21,7 +21,8 @@ use rapier3d_f64::prelude::*;
 
 struct BodyRec {
     rb: RigidBodyHandle,
-    colliders: Vec<ColliderHandle>,
+    /// Our collider ids (the ones in `World::colliders`) for body-owned boxes.
+    colliders: Vec<jlong>,
 }
 
 struct World {
@@ -466,7 +467,7 @@ pub extern "system" fn Java_com_starlightarmada_physics_RapierNative_nativeAddBo
     w.colliders.insert(id, handle);
     if body_id != 0 {
         if let Some(rec) = w.bodies.get_mut(&body_id) {
-            rec.colliders.push(handle);
+            rec.colliders.push(id);
         }
     }
     id
