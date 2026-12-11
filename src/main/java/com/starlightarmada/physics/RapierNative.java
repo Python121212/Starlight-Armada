@@ -29,13 +29,23 @@ public final class RapierNative {
         String os = System.getProperty("os.name", "").toLowerCase();
         String arch = System.getProperty("os.arch", "").toLowerCase();
         boolean arm = arch.contains("aarch64") || arch.contains("arm64");
+        // Android runs Linux-named JVMs (ZalithLauncher/Pojav report "Linux")
+        // but its bionic linker cannot load glibc builds - the dedicated
+        // NDK build targets bionic instead.
+        boolean android = System.getenv("ANDROID_ROOT") != null
+                || System.getenv("ANDROID_DATA") != null
+                || new java.io.File("/system/build.prop").exists();
         String name;
-        if (os.contains("win")) {
+        if (android) {
+            if (!arm) {
+                throw new UnsatisfiedLinkError("starlight_rapier has no android-x86 natives");
+            }
+            name = "starlight_rapier_aarch64_android.so";
+        } else if (os.contains("win")) {
             name = "starlight_rapier_x86_64_windows.dll";
         } else if (os.contains("mac") || os.contains("darwin")) {
             name = arm ? "starlight_rapier_aarch64_macos.dylib" : "starlight_rapier_x86_64_macos.dylib";
         } else {
-            // Linux and Android (ZalithLauncher reports Linux) use the linux natives.
             name = arm ? "starlight_rapier_aarch64_linux.so" : "starlight_rapier_x86_64_linux.so";
         }
         try {

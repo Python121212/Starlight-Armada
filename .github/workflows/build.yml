@@ -24,18 +24,27 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             out: starlight_rapier_x86_64_linux.so
+            flags: "-C link-arg=-static-libgcc"
           - os: ubuntu-latest
             target: aarch64-unknown-linux-gnu
             out: starlight_rapier_aarch64_linux.so
+            flags: "-C linker=aarch64-linux-gnu-gcc -C link-arg=-static-libgcc"
+          - os: ubuntu-latest
+            target: aarch64-linux-android
+            out: starlight_rapier_aarch64_android.so
+            flags: ""
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             out: starlight_rapier_x86_64_windows.dll
+            flags: ""
           - os: macos-latest
             target: aarch64-apple-darwin
             out: starlight_rapier_aarch64_macos.dylib
+            flags: ""
           - os: macos-latest
             target: x86_64-apple-darwin
             out: starlight_rapier_x86_64_macos.dylib
+            flags: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -55,8 +64,12 @@ jobs:
       - name: Build starlight_rapier
         shell: bash
         run: |
-          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
-            export RUSTFLAGS="-C linker=aarch64-linux-gnu-gcc"
+          if [ -n "${{ matrix.flags }}" ]; then
+            export RUSTFLAGS="${{ matrix.flags }}"
+          fi
+          if [ "${{ matrix.target }}" = "aarch64-linux-android" ]; then
+            NDK="${ANDROID_NDK_HOME:-$ANDROID_NDK_ROOT}"
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang"
           fi
           set -o pipefail
           cargo build --release --target ${{ matrix.target }} --manifest-path native/starlight_rapier/Cargo.toml 2>&1 | tee cargo-build.log
