@@ -66,7 +66,10 @@ public class PhysicsBodyEntity extends Entity {
     private static final int SUBSTEPS = 4;
     /** Soft positional correction per substep (Sable: contact springs with
      *  frequency 40 / damping ratio 5 — this is the equivalent feel). */
-    private static final double CONTACT_CORRECTION = 0.35D;
+    private static final double CONTACT_CORRECTION = 0.25D;
+    /** Penetrations up to this depth are ignored (no push-back fight with
+     *  gravity — without a slop the body bobs up and down every tick). */
+    private static final double PENETRATION_SLOP = 0.006D;
     /** Restitution only applies to impacts faster than this. */
     private static final double RESTITUTION_THRESHOLD = 0.35D;
     /** Balance-breaker tip for bodies at rest in perfect unstable balance. */
@@ -285,11 +288,7 @@ public class PhysicsBodyEntity extends Entity {
                         resolveContact(c);
                     }
                 }
-                Vec3 corr = Vec3.ZERO;
-                for (ObbContact.Contact c : contacts) {
-                    corr = corr.add(c.normal().scale(c.depth() * CONTACT_CORRECTION));
-                }
-                setPos(getX() + corr.x, getY() + corr.y, getZ() + corr.z);
+                correctPenetration(contacts);
             }
         }
 
@@ -467,6 +466,50 @@ public class PhysicsBodyEntity extends Entity {
             angularVelocity = angularVelocity.add(r.cross(fImp).scale(1.0D / inertia));
         }
         setDeltaMovement(v);
+    }
+
+    /**
+     * Positional correction: once per distinct contact normal with the
+     * deepest penetration only (minus slop). Summing per contact over-
+     * corrects a 4-point manifold several-fold and the body bobs up and
+     * down every tick — the visible jitter this fix must avoid.
+     */
+    private void correctPenetration(List<ObbContact.Contact> contacts) {
+        List<Vec3> normals = new ArrayList<>();
+        List<Double> depths = new ArrayList<>();
+        for (ObbContact.Contact c : contacts) {
+            double depth = c.depth() - PENETRATION_SLOP;
+            if (depth <= 0.0D) {
+                continue;
+            }
+            int found = -1;
+            for (int i = 0; i < normals.size(); i++) {
+                if (normals.get(i).dot(c.normal()) > 0.995D) {
+                    found = i;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                if (depth > depths.get(found)) {
+                    depths.set(found, depth);
+                }
+            } else {
+                normals.add(c.normal());
+                depths.add(depth);
+            }
+        }
+        if (normals.isEmpty()) {
+            return;
+        }
+        double cx = 0.0D, cy = 0.0D, cz = 0.0D;
+        for (int i = 0; i < normals.size(); i++) {
+            Vec3 n = normals.get(i);
+            double d = depths.get(i) * CONTACT_CORRECTION;
+            cx += n.x * d;
+            cy += n.y * d;
+            cz += n.z * d;
+        }
+        setPos(getX() + cx, getY() + cy, getZ() + cz);
     }
 
     /** Tiny tip toward the stable pose when a body at rest sits in perfect
