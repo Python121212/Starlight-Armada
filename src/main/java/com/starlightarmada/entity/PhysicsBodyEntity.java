@@ -78,6 +78,8 @@ public class PhysicsBodyEntity extends Entity {
 
     /** Game time of the last punch — combo hits roll, isolated hits shove. */
     private long lastPunchGameTime = Long.MIN_VALUE;
+    /** Consecutive still ticks; the settle nudge only fires after a real lull. */
+    private int quietTicks;
 
     /** Server-side body description; clients parse the synced tag instead. */
     private BodyData body = BodyData.load(new CompoundTag());
@@ -537,12 +539,16 @@ public class PhysicsBodyEntity extends Entity {
      *  unstable balance (real solvers break such equilibriums with numerical
      *  noise; without this, a body balanced exactly on a corner stays). */
     private void balanceBreaker() {
-        if (getDeltaMovement().lengthSqr() >= 0.01D || angularVelocity.lengthSqr() > 0.0036D) {
+        boolean quiet = getDeltaMovement().lengthSqr() < 0.01D
+                && angularVelocity.lengthSqr() < 0.0036D;
+        quietTicks = quiet ? Math.min(quietTicks + 1, 1000) : 0;
+        // Guard 1 - sustained lull only. Mid-topple transients (rocks, slides)
+        // must never be nudged; nudging them stutters the fall.
+        if (quietTicks < 6) {
             return;
         }
-        // A body whose mass hangs past its support must NEVER be pulled back
-        // upright — the contact torque tips it over and it falls. Only a
-        // supported tilt gets a gentle wobble toward its stable pose.
+        // Guard 2 - a body whose mass hangs past its support must NEVER be
+        // pulled back upright: the contact torque tips it over and it falls.
         if (!massSupported()) {
             return;
         }
@@ -556,10 +562,30 @@ public class PhysicsBodyEntity extends Entity {
         if (dq.w() < 0.0D) {
             axis = axis.scale(-1.0D);
         }
-        if (axis.lengthSqr() > 1.0E-9D) {
-            angularVelocity = angularVelocity.scale(0.85D).add(
-                    axis.normalize().scale(BALANCE_TIP * Math.min(1.0D, angle / 0.35D)));
+        if (axis.lengthSqr() < 1.0E-9D) {
+            return;
         }
+        axis = axis.normalize();
+        // Guard 3 - downhill only: the snapped pose must not raise the centre
+        // of mass. Mid-topple poses and load-bearing leans are physics-owned;
+        // pulling them home would ring and rattle.
+        Vec3 comLocal = bodyData.centerOfMass();
+        if (target.rotate(comLocal).subtract(orientation.rotate(comLocal)).y > 0.01D) {
+            return;
+        }
+        // Guard 4 - already gliding home? Extra push would pile up speed and
+        // overshoot into a visible rattle.
+        if (angularVelocity.dot(axis) > 0.004D) {
+            return;
+        }
+        // Tiny capped damped nudge: a slow natural wobble back, never a snap.
+        Vec3 w = angularVelocity.scale(0.85D)
+                .add(axis.scale(BALANCE_TIP * Math.min(1.0D, angle / 0.35D)));
+        double wLen = w.length();
+        if (wLen > 0.012D) {
+            w = w.scale(0.012D / wLen);
+        }
+        angularVelocity = w;
     }
 
     /** True when the mass rests over the supporting blocks (small margin).
