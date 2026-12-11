@@ -66,7 +66,10 @@ public class PhysicsBodyEntity extends Entity {
     private static final int SUBSTEPS = 4;
     /** Soft positional correction per substep (Sable: contact springs with
      *  frequency 40 / damping ratio 5 — this is the equivalent feel). */
-    private static final double CONTACT_CORRECTION = 0.35D;
+    private static final double CONTACT_CORRECTION = 0.25D;
+    /** Penetrations up to this depth are ignored (no push-back fight with
+     *  gravity — without a slop the body bobs up and down every tick). */
+    private static final double PENETRATION_SLOP = 0.006D;
     /** Restitution only applies to impacts faster than this. */
     private static final double RESTITUTION_THRESHOLD = 0.35D;
     /** Balance-breaker tip for bodies at rest in perfect unstable balance. */
@@ -289,18 +292,6 @@ public class PhysicsBodyEntity extends Entity {
             }
         }
 
-                 for (ObbContact.Contact c : contacts) {
-                        resolveContact(c);
-                    }
-                }
-                Vec3 corr = Vec3.ZERO;
-                for (ObbContact.Contact c : contacts) {
-                    corr = corr.add(c.normal().scale(c.depth() * CONTACT_CORRECTION));
-                }
-                setPos(getX() + corr.x, getY() + corr.y, getZ() + corr.z);
-            }
-        }
-
         Vec3 v = getDeltaMovement();
 
         // ground friction: slides decay by material, then static friction sticks
@@ -382,7 +373,20 @@ public class PhysicsBodyEntity extends Entity {
                             continue;
                         }
                         ObbContact.Contact c = ObbContact.collide(pos, orientation, half, wb, fr, re);
-                     able — and
+                        if (c != null) {
+                            addContactManifold(out, c, wb, pos, half);
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Face contacts get a small manifold (the support face's corners that sit
+     * over the block). A single point contact would spin a face-resting body
+     * around that corner; the 4-point manifold is symmetric and stable — and
      * drops to 2 points over a ledge, whose r x J torque tips the body off.
      */
     private void addContactManifold(List<ObbContact.Contact> out, ObbContact.Contact c,
@@ -468,7 +472,7 @@ public class PhysicsBodyEntity extends Entity {
      * Positional correction: once per distinct contact normal with the
      * deepest penetration only (minus slop). Summing per contact over-
      * corrects a 4-point manifold several-fold and the body bobs up and
-     * down every tick — the visible jitter this design must avoid.
+     * down every tick — the visible jitter this fix must avoid.
      */
     private void correctPenetration(List<ObbContact.Contact> contacts) {
         List<Vec3> normals = new ArrayList<>();
@@ -769,16 +773,6 @@ public class PhysicsBodyEntity extends Entity {
     }
 
     /** All body block positions in the world (rotation-aware), as block positions. */
-    public List<BlockPos> worldBlocks() {
-        List<BlockPos> list = new ArrayList<>(body.size());
-        for (BodyData.Entry e : body.entries()) {
-            Vec3 world = orientation.rotate(new Vec3(e.x(), e.y(), e.z())).add(position());
-            list.add(new BlockPos(Mth.floor(world.x), Mth.floor(world.y), Mth.floor(world.z)));
-        }
-        return list;
-    }
-}
-itions in the world (rotation-aware), as block positions. */
     public List<BlockPos> worldBlocks() {
         List<BlockPos> list = new ArrayList<>(body.size());
         for (BodyData.Entry e : body.entries()) {
