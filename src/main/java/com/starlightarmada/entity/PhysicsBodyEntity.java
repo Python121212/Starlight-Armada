@@ -300,23 +300,30 @@ public class PhysicsBodyEntity extends Entity {
         // Pathological burial (leftover from a punch/tumble)? Rescue first.
         rescueIfBuried();
 
-        // Two calm ticks in a row -> sleep. A calm body skips the whole
-        // simulation (gravity, solver, corrections) instead of being clamped
-        // after the fact - the clamp was stepping motion into a shudder.
-        Quat settleSnap = orientation.snappedToGrid();
-        Quat settleDq = settleSnap.mul(orientation.conjugate());
-        double settleTilt = 2.0D * Math.acos(Math.min(1.0D, Math.abs(settleDq.w())));
-        if (settleTilt < BALANCE_START_ANGLE && massSupported()
-                && getDeltaMovement().lengthSqr() < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD
-                && angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD) {
-            if (++settleTicks >= 2) {
-                sleepNow();
-            } else {
+        // Settle gate: a quiet body resting over its support is simply not
+        // simulated (the official engine sleeps such bodies). NO tilt
+        // requirement - a legitimate leaning rest (8+ degrees) is a valid
+        // rest pose, and running the solver on it every tick is a permanent
+        // shudder. NO sleeping while dug into terrain either - that caused a
+        // sleep/wake pop cycle after tumbling impacts.
+        boolean calm = getDeltaMovement().lengthSqr() < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD
+                && angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD;
+        if (calm && massSupported() && !overlapsSolid()) {
+            // Give the balance-breaker its shot first: degenerate balances
+            // (corner/edge rests) must get their nudge before we commit.
+            balanceBreaker();
+            if (getDeltaMovement().lengthSqr() < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD
+                    && angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD) {
                 setDeltaMovement(Vec3.ZERO);
                 angularVelocity = Vec3.ZERO;
+                // 8 ticks: past the balance-breaker's 6-quiet-tick window, so
+                // the nudge always gets its chance before the body sleeps.
+                if (++settleTicks >= 8) {
+                    sleepNow();
+                }
                 syncMotion();
+                return;
             }
-            return;
         }
         settleTicks = 0;
 
