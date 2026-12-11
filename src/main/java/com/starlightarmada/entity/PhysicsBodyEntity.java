@@ -2,6 +2,7 @@ package com.starlightarmada.entity;
 
 import com.starlightarmada.physics.BlockPhysicsProperties;
 import com.starlightarmada.physics.BodyData;
+import com.starlightarmada.physics.Mat3;
 import com.starlightarmada.physics.ObbContact;
 import com.starlightarmada.physics.Quat;
 import com.starlightarmada.registry.ModItems;
@@ -88,6 +89,8 @@ public class PhysicsBodyEntity extends Entity {
     private Quat orientation = Quat.IDENTITY;
     private Quat prevOrientation = Quat.IDENTITY;
     private Vec3 angularVelocity = Vec3.ZERO;
+    /** World-frame inverse inertia tensor for the current substep (R·I⁻¹·Rᵀ). */
+    private Mat3 invIWorld = Mat3.IDENTITY;
 
     // Client-side render caches, keyed by tag identity.
     private CompoundTag cachedTag;
@@ -277,6 +280,8 @@ public class PhysicsBodyEntity extends Entity {
         // settle — the same emergent behaviour as Sable's voxel colliders.
         boolean grounded = false;
         for (int s = 0; s < SUBSTEPS; s++) {
+            // World inverse inertia for this substep's orientation.
+            invIWorld = body.inverseInertiaTensor().rotatedBy(orientation);
             // Velocity solve BEFORE the position step (semi-implicit order,
             // as real solvers do): the gravity impulse and its r x J torque
             // fire while the body is still supported, so an overhanging body
@@ -459,7 +464,6 @@ public class PhysicsBodyEntity extends Entity {
     private void resolveContact(ObbContact.Contact c) {
         Vec3 pos = position();
         double invMass = 1.0D / Math.max(0.01D, body.totalMass());
-        double inertia = Math.max(0.01D, body.gyrationSquared() * body.totalMass());
         Vec3 r = c.point().subtract(pos);
         Vec3 v = getDeltaMovement();
 
@@ -468,25 +472,27 @@ public class PhysicsBodyEntity extends Entity {
         if (vn >= 0.0D) {
             return; // separating
         }
-        double rn = r.dot(c.normal());
-        double kNormal = invMass + (r.lengthSqr() - rn * rn) / inertia;
+        // Effective mass along the normal at this point, through the full
+        // inverse inertia tensor: k = 1/m + (r x n) . I^-1 . (r x n).
+        Vec3 rnCross = r.cross(c.normal());
+        double kNormal = invMass + rnCross.dot(invIWorld.transform(rnCross));
         double e = (-vn > RESTITUTION_THRESHOLD) ? c.restitution() : 0.0D;
         double jn = -(1.0D + e) * vn / kNormal;
         Vec3 impulse = c.normal().scale(jn);
         v = v.add(impulse.scale(invMass));
-        angularVelocity = angularVelocity.add(r.cross(impulse).scale(1.0D / inertia));
+        angularVelocity = angularVelocity.add(invIWorld.transform(r.cross(impulse)));
 
         relV = v.add(angularVelocity.cross(r));
         Vec3 vt = relV.subtract(c.normal().scale(relV.dot(c.normal())));
         double vtLen = vt.length();
         if (vtLen > 1.0E-5D) {
             Vec3 tangent = vt.scale(-1.0D / vtLen);
-            double rt = r.dot(tangent);
-            double kTangent = invMass + (r.lengthSqr() - rt * rt) / inertia;
+            Vec3 rtCross = r.cross(tangent);
+            double kTangent = invMass + rtCross.dot(invIWorld.transform(rtCross));
             double jt = Math.min(vtLen / kTangent, c.friction() * Math.abs(jn));
             Vec3 fImp = tangent.scale(jt);
             v = v.add(fImp.scale(invMass));
-            angularVelocity = angularVelocity.add(r.cross(fImp).scale(1.0D / inertia));
+            angularVelocity = angularVelocity.add(invIWorld.transform(r.cross(fImp)));
         }
         setDeltaMovement(v);
     }
