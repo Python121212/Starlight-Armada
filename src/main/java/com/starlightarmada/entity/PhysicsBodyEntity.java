@@ -300,32 +300,26 @@ public class PhysicsBodyEntity extends Entity {
         // Pathological burial (leftover from a punch/tumble)? Rescue first.
         rescueIfBuried();
 
-        // Settle gate: a quiet body resting over its support is simply not
-        // simulated (the official engine sleeps such bodies). NO tilt
-        // requirement - a legitimate leaning rest (8+ degrees) is a valid
-        // rest pose, and running the solver on it every tick is a permanent
-        // shudder. NO sleeping while dug into terrain either - that caused a
-        // sleep/wake pop cycle after tumbling impacts.
+        // Settle gate (near-flat only): a quiet body essentially at its rest
+        // pose is simply not simulated - the official engine sleeps such
+        // bodies. TILTED bodies must NOT take this path: their settle nudge
+        // needs full physics integration each tick, and zeroing their motion
+        // here chopped every nudge into a stutter step. No sleeping while dug
+        // into terrain either - that caused a sleep/wake pop cycle.
         boolean calm = getDeltaMovement().lengthSqr() < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD
                 && angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD;
-        if (calm && massSupported() && !overlapsSolid()) {
-            // Give the balance-breaker its shot first: degenerate balances
-            // (corner/edge rests) must get their nudge before we commit.
-            balanceBreaker();
-            if (getDeltaMovement().lengthSqr() < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD
-                    && angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD) {
-                setDeltaMovement(Vec3.ZERO);
-                angularVelocity = Vec3.ZERO;
-                // 8 ticks: past the balance-breaker's 6-quiet-tick window, so
-                // the nudge always gets its chance before the body sleeps.
-                if (++settleTicks >= 8) {
-                    sleepNow();
-                }
-                syncMotion();
-                return;
+        Quat settleSnap = orientation.snappedToGrid();
+        Quat settleDq = settleSnap.mul(orientation.conjugate());
+        double settleTilt = 2.0D * Math.acos(Math.min(1.0D, Math.abs(settleDq.w())));
+        if (settleTilt < BALANCE_START_ANGLE && calm && massSupported() && !overlapsSolid()) {
+            setDeltaMovement(Vec3.ZERO);
+            angularVelocity = Vec3.ZERO;
+            if (++settleTicks >= 2) {
+                sleepNow();
             }
+            syncMotion();
+            return;
         }
-        settleTicks = 0;
 
         Vec3 velocity = getDeltaMovement();
         double friction = Mth.clamp(body.averageFriction(), 0.05D, 1.0D);
@@ -394,7 +388,20 @@ public class PhysicsBodyEntity extends Entity {
             // Full rest: a settled body stops dead — no residual bob, wobble
             // or creep from imperfect manifold convergence. A tilted rest is
             // excluded so the balance-breaker can still topple it over.
-            balanceBreaker();
+            // Tilted bodies reach rest through here: the settle nudge must
+            // keep integrating with contacts every tick (never zeroed), and
+            // only a body nothing wants to move may sleep. Threshold 8 sits
+            // past the nudge's 6-quiet-tick window so it always gets its shot.
+            boolean pushed = balanceBreaker();
+            if (!pushed && getDeltaMovement().lengthSqr() < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD
+                    && angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD
+                    && massSupported() && !overlapsSolid()) {
+                if (++settleTicks >= 8) {
+                    sleepNow();
+                }
+            } else {
+                settleTicks = 0;
+            }
         }
 
         if (v.length() > MAX_SPEED) {
@@ -605,32 +612,32 @@ public class PhysicsBodyEntity extends Entity {
     /** Tiny tip toward the stable pose when a body at rest sits in perfect
      *  unstable balance (real solvers break such equilibriums with numerical
      *  noise; without this, a body balanced exactly on a corner stays). */
-    private void balanceBreaker() {
+    private boolean balanceBreaker() {
         boolean quiet = getDeltaMovement().lengthSqr() < 0.01D
                 && angularVelocity.lengthSqr() < 0.0036D;
         quietTicks = quiet ? Math.min(quietTicks + 1, 1000) : 0;
         // Guard 1 - sustained lull only. Mid-topple transients (rocks, slides)
         // must never be nudged; nudging them stutters the fall.
         if (quietTicks < 6) {
-            return;
+            return false;
         }
         // Guard 2 - a body whose mass hangs past its support must NEVER be
         // pulled back upright: the contact torque tips it over and it falls.
         if (!massSupported()) {
-            return;
+            return false;
         }
         Quat target = orientation.snappedToGrid();
         Quat dq = target.mul(orientation.conjugate());
         double angle = 2.0D * Math.acos(Math.min(1.0D, Math.abs(dq.w())));
         if (angle < BALANCE_START_ANGLE) {
-            return;
+            return false;
         }
         Vec3 axis = new Vec3(dq.x(), dq.y(), dq.z());
         if (dq.w() < 0.0D) {
             axis = axis.scale(-1.0D);
         }
         if (axis.lengthSqr() < 1.0E-9D) {
-            return;
+            return false;
         }
         axis = axis.normalize();
         // Guard 3 - downhill only: the snapped pose must not raise the centre
@@ -638,12 +645,12 @@ public class PhysicsBodyEntity extends Entity {
         // pulling them home would ring and rattle.
         Vec3 comLocal = body.centerOfMass();
         if (target.rotate(comLocal).subtract(orientation.rotate(comLocal)).y > 0.01D) {
-            return;
+            return false;
         }
         // Guard 4 - already gliding home? Extra push would pile up speed and
         // overshoot into a visible rattle.
         if (angularVelocity.dot(axis) > 0.004D) {
-            return;
+            return false;
         }
         // Tiny capped damped nudge: a slow natural wobble back, never a snap.
         Vec3 w = angularVelocity.scale(0.85D)
@@ -653,6 +660,7 @@ public class PhysicsBodyEntity extends Entity {
             w = w.scale(0.012D / wLen);
         }
         angularVelocity = w;
+        return true;
     }
 
     /** True when the mass rests over the supporting blocks (small margin).
