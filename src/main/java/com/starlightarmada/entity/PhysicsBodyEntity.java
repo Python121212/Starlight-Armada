@@ -366,22 +366,27 @@ public class PhysicsBodyEntity extends Entity {
         }
     }
 
-    /** Per-tick damping choice plus buoyancy, written into the engine state. */
+    /**
+     * Per-tick damping choice plus buoyancy, fed into the engine state.
+     *
+     * <p>IMPORTANT: the engine owns velocities — never write them back here.
+     * The step's contact impulses (ground friction, wall response) are what
+     * make bodies stop and climb nothing; overwriting them each tick makes a
+     * body glide through walls and roll forever.</p>
+     */
     private void applyFluidForces(RapierWorld world) {
         if (rapierBody == 0) {
             return;
         }
-        double[] lin = {getDeltaMovement().x, getDeltaMovement().y, getDeltaMovement().z};
-        double[] ang = {angularVelocity.x, angularVelocity.y, angularVelocity.z};
         if (isInWater()) {
             world.setDampingPerTick(rapierBody, WATER_DRAG, WATER_ANGULAR_DRAG);
             double density = Math.max(0.05D, body.averageDensity());
             double buoyancy = (BlockPhysicsProperties.WATER_DENSITY - density) * WATER_BUOYANCY;
-            lin[1] += buoyancy;
+            // Same per-tick delta-v as the old engine: impulse = mass * dv.
+            world.applyImpulse(rapierBody, new double[]{0.0D, buoyancy * body.totalMass(), 0.0D});
         } else {
             world.setDampingPerTick(rapierBody, AIR_DRAG, AIR_ANGULAR_DRAG);
         }
-        world.setVel(rapierBody, lin, ang, false);
     }
 
     /** Pull the simulated pose/velocities back onto the entity (tick units). */
