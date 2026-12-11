@@ -14,3 +14,7 @@ jni = "=0.21.1"
 
 [profile.release]
 lto = "thin"
+# No unwinder: JNI code must never unwind across the JVM boundary anyway,
+# and dropping it removes the libgcc_s.so.1 dependency that Android does
+# not ship (dlopen failed on ZalithLauncher without this).
+panic = "abort"
