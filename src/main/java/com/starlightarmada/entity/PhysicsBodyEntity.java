@@ -61,13 +61,17 @@ public class PhysicsBodyEntity extends Entity {
 
     /** Topple (tipping) torque toward a stable rest pose. */
     private static final double TIP_RATE = 0.06D;
-    /** Tilt past this angle (radians) starts a topple (~11.5 degrees). */
-    private static final double TOPPLE_START_ANGLE = 0.20D;
-    /** A topple in progress finishes once within this angle (~5.7 degrees). */
-    private static final double TOPPLE_STOP_ANGLE = 0.10D;
+    /** Tilt past this angle (radians) starts a topple (~8.6 degrees). */
+    private static final double TOPPLE_START_ANGLE = 0.15D;
+    /** A topple in progress finishes once within this angle (~1.7 degrees). */
+    private static final double TOPPLE_STOP_ANGLE = 0.03D;
+    /** While toppling, spin is damped this much per tick (anti-rocking). */
+    private static final double TOPPLE_DAMPING = 0.55D;
 
     /** True while a topple is in progress — sustains the tip torque. */
     private boolean toppling;
+    /** Game time of the last punch — combo hits roll, isolated hits shove. */
+    private long lastPunchGameTime = Long.MIN_VALUE;
 
     /** Server-side body description; clients parse the synced tag instead. */
     private BodyData body = BodyData.load(new CompoundTag());
@@ -402,7 +406,11 @@ public class PhysicsBodyEntity extends Entity {
         }
         if (tip != null) {
             toppling = true;
-            angularVelocity = angularVelocity.add(tip);
+            // Damped, proportional settle: the tip speed scales with the
+            // remaining tilt and the spin is damped each tick, so the body
+            // eases INTO the stable pose instead of rocking past it (the
+            // old additive tip overshot and swung like a cradle forever).
+            angularVelocity = angularVelocity.scale(TOPPLE_DAMPING).add(tip);
             if (angularVelocity.length() > MAX_ANGULAR_SPEED) {
                 angularVelocity = angularVelocity.normalize().scale(MAX_ANGULAR_SPEED);
             }
@@ -411,7 +419,9 @@ public class PhysicsBodyEntity extends Entity {
         }
     }
 
-    /** Tip torque toward the nearest face-aligned pose (falls onto a face). */
+    /** Tip torque toward the nearest face-aligned pose (falls onto a face).
+     *  Speed is proportional to the remaining tilt so it decelerates into
+     *  the pose instead of overshooting and rocking. */
     private Vec3 snapTip() {
         Quat target = orientation.snappedToGrid();
         Quat dq = target.mul(orientation.conjugate());
@@ -426,7 +436,7 @@ public class PhysicsBodyEntity extends Entity {
         if (axis.lengthSqr() < 1.0E-9D) {
             return null;
         }
-        return axis.normalize().scale(TIP_RATE);
+        return axis.normalize().scale(TIP_RATE * Math.min(1.0D, angle / 0.35D));
     }
 
     /** Tip torque over the support edge when the center of mass hangs past
@@ -471,7 +481,10 @@ public class PhysicsBodyEntity extends Entity {
             return null;
         }
         // Rotate so the overhanging side swings down: axis = overhang x down.
-        return dir.normalize().cross(new Vec3(0.0D, -1.0D, 0.0D)).normalize().scale(TIP_RATE);
+        // Speed scales with how far the mass hangs past the support edge.
+        double overhang = Math.sqrt(bestDistSq);
+        return dir.normalize().cross(new Vec3(0.0D, -1.0D, 0.0D)).normalize()
+                .scale(TIP_RATE * Math.min(1.0D, overhang / 0.35D));
     }
 
     /**
@@ -652,9 +665,10 @@ public class PhysicsBodyEntity extends Entity {
         }
         Entity attacker = source.getEntity();
         if (attacker instanceof Player player) {
-            // Rolling shove (Create Aeronautics video behaviour): a small
-            // nudge plus a forward roll — repeated hits tumble the body
-            // along the ground instead of launching it away.
+            // Rolling shove (Create Aeronautics video behaviour): an
+            // isolated hit only shoves the body; RAPID REPEATED hits
+            // (within 1s) build up the forward roll and tumble it along
+            // the ground instead of launching it away.
             Vec3 toBody = position().subtract(player.position());
             Vec3 dir = new Vec3(toBody.x, 0.0D, toBody.z);
             if (dir.lengthSqr() < 1.0E-4D) {
@@ -670,12 +684,18 @@ public class PhysicsBodyEntity extends Entity {
             double mass = Math.max(0.9D, body.totalMass());
             setDeltaMovement(getDeltaMovement().add(dir.scale(0.14D / mass)));
 
-            // The main effect: roll forward (omega = up x direction).
-            double roll = 0.28D * Math.sqrt(0.25D / body.gyrationSquared());
-            Vec3 rollAxis = new Vec3(0.0D, 1.0D, 0.0D).cross(dir);
-            angularVelocity = angularVelocity.add(rollAxis.scale(roll));
-            if (angularVelocity.length() > MAX_ANGULAR_SPEED) {
-                angularVelocity = angularVelocity.normalize().scale(MAX_ANGULAR_SPEED);
+            // Roll only builds up from combos: a single hit must not spin.
+            long now = level().getGameTime();
+            boolean combo = now - lastPunchGameTime < 20L;
+            lastPunchGameTime = now;
+            if (combo) {
+                // Roll forward (omega = up x direction), heavier bodies less.
+                double roll = 0.28D * Math.sqrt(0.25D / body.gyrationSquared());
+                Vec3 rollAxis = new Vec3(0.0D, 1.0D, 0.0D).cross(dir);
+                angularVelocity = angularVelocity.add(rollAxis.scale(roll));
+                if (angularVelocity.length() > MAX_ANGULAR_SPEED) {
+                    angularVelocity = angularVelocity.normalize().scale(MAX_ANGULAR_SPEED);
+                }
             }
 
             level().playSound(null, blockPosition(), SoundEvents.AMETHYST_BLOCK_PLACE, SoundSource.BLOCKS, 0.7F, 0.8F);
