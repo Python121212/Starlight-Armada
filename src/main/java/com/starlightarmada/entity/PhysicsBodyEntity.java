@@ -81,6 +81,14 @@ public class PhysicsBodyEntity extends Entity {
     private long lastPunchGameTime = Long.MIN_VALUE;
     /** Consecutive still ticks; the settle nudge only fires after a real lull. */
     private int quietTicks;
+    /**
+     * Official-style activation state: a settled body is not simulated at all.
+     * The official engine (Rapier islands) puts resting bodies to sleep and
+     * skips their integration entirely; clamping after the fact every tick is
+     * what caused the fine shudder.
+     */
+    private boolean asleep;
+    private int settleTicks;
 
     /** Server-side body description; clients parse the synced tag instead. */
     private BodyData body = BodyData.load(new CompoundTag());
@@ -109,6 +117,7 @@ public class PhysicsBodyEntity extends Entity {
     // ------------------------------------------------------------------
 
     public void setBody(BodyData data) {
+        wake();
         this.body = data;
         this.entityData.set(DATA_BODY, data.save());
         refreshBodyBox();
@@ -212,8 +221,27 @@ public class PhysicsBodyEntity extends Entity {
         syncMotion();
     }
 
+    /** Freeze into the sleeping state: pose preserved exactly, zero motion. */
+    private void sleepNow() {
+        asleep = true;
+        settleTicks = 0;
+        setDeltaMovement(Vec3.ZERO);
+        angularVelocity = Vec3.ZERO;
+        refreshBodyBox();
+        syncMotion();
+    }
+
+    /** Wake back into simulation (hurt, data change, lost support). */
+    public void wake() {
+        if (asleep) {
+            asleep = false;
+        }
+        settleTicks = 0;
+    }
+
     /** Debug helper: stand the body upright, stop all motion. */
     public void resetOrientation() {
+        wake();
         orientation = Quat.IDENTITY;
         prevOrientation = Quat.IDENTITY;
         angularVelocity = Vec3.ZERO;
@@ -258,8 +286,39 @@ public class PhysicsBodyEntity extends Entity {
             return;
         }
 
+        // ---- Activation (official-style sleep): a body that has settled is
+        // not simulated at all. Its pose stays frozen exactly - no per-tick
+        // solve-then-clamp dither, which is the fine shudder.
+        if (asleep) {
+            if ((tickCount & 3) == 0 && (!massSupported() || overlapsSolid())) {
+                wake();
+            }
+            syncMotion();
+            return;
+        }
+
         // Pathological burial (leftover from a punch/tumble)? Rescue first.
         rescueIfBuried();
+
+        // Two calm ticks in a row -> sleep. A calm body skips the whole
+        // simulation (gravity, solver, corrections) instead of being clamped
+        // after the fact - the clamp was stepping motion into a shudder.
+        Quat settleSnap = orientation.snappedToGrid();
+        Quat settleDq = settleSnap.mul(orientation.conjugate());
+        double settleTilt = 2.0D * Math.acos(Math.min(1.0D, Math.abs(settleDq.w())));
+        if (settleTilt < BALANCE_START_ANGLE && massSupported()
+                && getDeltaMovement().lengthSqr() < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD
+                && angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD) {
+            if (++settleTicks >= 2) {
+                sleepNow();
+            } else {
+                setDeltaMovement(Vec3.ZERO);
+                angularVelocity = Vec3.ZERO;
+                syncMotion();
+            }
+            return;
+        }
+        settleTicks = 0;
 
         Vec3 velocity = getDeltaMovement();
         double friction = Mth.clamp(body.averageFriction(), 0.05D, 1.0D);
@@ -328,22 +387,6 @@ public class PhysicsBodyEntity extends Entity {
             // Full rest: a settled body stops dead — no residual bob, wobble
             // or creep from imperfect manifold convergence. A tilted rest is
             // excluded so the balance-breaker can still topple it over.
-            Quat snap = orientation.snappedToGrid();
-            Quat dqRest = snap.mul(orientation.conjugate());
-            double tilt = 2.0D * Math.acos(Math.min(1.0D, Math.abs(dqRest.w())));
-            boolean nearRest = tilt < BALANCE_START_ANGLE && massSupported();
-            boolean quietV = v.lengthSqr() < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD;
-            if (nearRest && quietV
-                    && angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD) {
-                v = Vec3.ZERO;
-                angularVelocity = Vec3.ZERO;
-            } else if (nearRest && quietV && angularVelocity.lengthSqr() < 3.0E-3D) {
-                // Almost settled: bleed the last motion away smoothly. Snapping
-                // it to zero (or zeroing a slow roll every tick) reads as a
-                // fine shudder - gatagata.
-                v = v.scale(0.55D);
-                angularVelocity = angularVelocity.scale(0.55D);
-            }
             balanceBreaker();
         }
 
@@ -744,6 +787,7 @@ public class PhysicsBodyEntity extends Entity {
         if (level().isClientSide) {
             return true;
         }
+        wake();
         Entity attacker = source.getEntity();
         if (attacker instanceof Player player) {
             // Rolling shove (Create Aeronautics video behaviour): an
@@ -844,7 +888,28 @@ public class PhysicsBodyEntity extends Entity {
         this.entityData.define(DATA_ROT, new CompoundTag());
     }
 
+    private double lastSyncQx = Double.NaN;
+    private double lastSyncQy;
+    private double lastSyncQz;
+    private double lastSyncQw;
+    private double lastSyncAvx;
+    private double lastSyncAvy;
+    private double lastSyncAvz;
+
     private void syncMotion() {
+        if (orientation.x() == lastSyncQx && orientation.y() == lastSyncQy
+                && orientation.z() == lastSyncQz && orientation.w() == lastSyncQw
+                && angularVelocity.x == lastSyncAvx && angularVelocity.y == lastSyncAvy
+                && angularVelocity.z == lastSyncAvz) {
+            return; // pose unchanged: no sync traffic, no client churn
+        }
+        lastSyncQx = orientation.x();
+        lastSyncQy = orientation.y();
+        lastSyncQz = orientation.z();
+        lastSyncQw = orientation.w();
+        lastSyncAvx = angularVelocity.x;
+        lastSyncAvy = angularVelocity.y;
+        lastSyncAvz = angularVelocity.z;
         CompoundTag rot = new CompoundTag();
         rot.putDouble("qx", orientation.x());
         rot.putDouble("qy", orientation.y());
@@ -866,6 +931,7 @@ public class PhysicsBodyEntity extends Entity {
         tag.putDouble("avx", angularVelocity.x);
         tag.putDouble("avy", angularVelocity.y);
         tag.putDouble("avz", angularVelocity.z);
+        tag.putBoolean("asleep", asleep);
     }
 
     @Override
@@ -878,6 +944,7 @@ public class PhysicsBodyEntity extends Entity {
         this.entityData.set(DATA_BODY, this.body.save());
         refreshBodyBox();
         this.lastSafePos = this.position();
+        this.asleep = tag.getBoolean("asleep");
     }
 
     /** Convenience used by the assembler item. */
