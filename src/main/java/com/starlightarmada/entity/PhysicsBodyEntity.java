@@ -569,7 +569,7 @@ public class PhysicsBodyEntity extends Entity {
         // Guard 3 - downhill only: the snapped pose must not raise the centre
         // of mass. Mid-topple poses and load-bearing leans are physics-owned;
         // pulling them home would ring and rattle.
-        Vec3 comLocal = bodyData.centerOfMass();
+        Vec3 comLocal = body.centerOfMass();
         if (target.rotate(comLocal).subtract(orientation.rotate(comLocal)).y > 0.01D) {
             return;
         }
