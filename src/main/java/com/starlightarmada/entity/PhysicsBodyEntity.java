@@ -273,24 +273,15 @@ public class PhysicsBodyEntity extends Entity {
         // hull-vs-block contact with impulses at contact points. The r x J
         // torque makes bodies roll, topple over edges, lean on walls and
         // settle — the same emergent behaviour as Sable's voxel colliders.
-        // Supported from below: cancel gravity's dip before it happens — a
-        // resting body must never sink a hair and bob against the push-back.
-        refreshBodyBox();
-        for (ObbContact.Contact pre : collectContacts()) {
-            if (pre.normal().y > 0.7D && velocity.y <= 0.0D) {
-                velocity = new Vec3(velocity.x, 0.0D, velocity.z);
-                setDeltaMovement(velocity);
-                break;
-            }
-        }
-
         boolean grounded = false;
         for (int s = 0; s < SUBSTEPS; s++) {
-            Vec3 step = getDeltaMovement().scale(1.0D / SUBSTEPS);
-            setPos(getX() + step.x, getY() + step.y, getZ() + step.z);
-            orientation = orientation.integrate(angularVelocity.scale(1.0D / SUBSTEPS));
+            // Velocity solve BEFORE the position step (semi-implicit order,
+            // as real solvers do): the gravity impulse and its r x J torque
+            // fire while the body is still supported, so an overhanging body
+            // gets its tipping torque every tick — and the cancelled downward
+            // velocity means the body never dips into the ground and bobs
+            // back (the old jitter).
             refreshBodyBox();
-
             List<ObbContact.Contact> contacts = collectContacts();
             if (!contacts.isEmpty()) {
                 grounded = true;
@@ -300,6 +291,17 @@ public class PhysicsBodyEntity extends Entity {
                     }
                 }
                 correctPenetration(contacts);
+            }
+            Vec3 step = getDeltaMovement().scale(1.0D / SUBSTEPS);
+            setPos(getX() + step.x, getY() + step.y, getZ() + step.z);
+            orientation = orientation.integrate(angularVelocity.scale(1.0D / SUBSTEPS));
+
+            // Keep the pose clean after the step (position only).
+            refreshBodyBox();
+            List<ObbContact.Contact> post = collectContacts();
+            if (!post.isEmpty()) {
+                grounded = true;
+                correctPenetration(post);
             }
         }
 
@@ -316,7 +318,8 @@ public class PhysicsBodyEntity extends Entity {
             Quat snap = orientation.snappedToGrid();
             Quat dqRest = snap.mul(orientation.conjugate());
             double tilt = 2.0D * Math.acos(Math.min(1.0D, Math.abs(dqRest.w())));
-            if (tilt < BALANCE_START_ANGLE && v.lengthSqr() < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD
+            if (tilt < BALANCE_START_ANGLE && massSupported()
+                    && v.lengthSqr() < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD
                     && angularVelocity.lengthSqr() < 3.0E-3D) {
                 v = Vec3.ZERO;
                 angularVelocity = Vec3.ZERO;
@@ -522,7 +525,7 @@ public class PhysicsBodyEntity extends Entity {
         double cx = 0.0D, cy = 0.0D, cz = 0.0D;
         for (int i = 0; i < normals.size(); i++) {
             Vec3 n = normals.get(i);
-            double d = depths.get(i) * CONTACT_CORRECTION;
+            double d = depths.get(i) * (depths.get(i) > 0.25D ? 0.6D : CONTACT_CORRECTION);
             cx += n.x * d;
             cy += n.y * d;
             cz += n.z * d;
@@ -551,6 +554,39 @@ public class PhysicsBodyEntity extends Entity {
             angularVelocity = angularVelocity.add(
                     axis.normalize().scale(BALANCE_TIP * Math.min(1.0D, angle / 0.35D)));
         }
+    }
+
+    /** True when the mass rests over the supporting blocks (small margin).
+     *  An overhanging body must never hard-rest — its own contact torque has
+     *  to be able to tip it off the edge and fall. */
+    private boolean massSupported() {
+        AABB box = getBoundingBox();
+        double comX = getX(), comZ = getZ();
+        double bestDistSq = Double.MAX_VALUE;
+        for (int bx = (int) Math.floor(box.minX); bx <= (int) Math.floor(box.maxX); bx++) {
+            for (int bz = (int) Math.floor(box.minZ); bz <= (int) Math.floor(box.maxZ); bz++) {
+                for (int by = (int) Math.floor(box.minY) + 1; by >= (int) Math.floor(box.minY) - 1; by--) {
+                    BlockPos p = new BlockPos(bx, by, bz);
+                    net.minecraft.world.phys.shapes.VoxelShape shape =
+                            level().getBlockState(p).getCollisionShape(level(), p);
+                    if (shape.isEmpty()) {
+                        continue;
+                    }
+                    double top = p.getY() + shape.bounds().maxY;
+                    if (Math.abs(top - box.minY) > 0.12D) {
+                        continue; // not a supporting surface at the body's base
+                    }
+                    double nx = Math.max(bx, Math.min(comX, bx + 1.0D));
+                    double nz = Math.max(bz, Math.min(comZ, bz + 1.0D));
+                    double d2 = (comX - nx) * (comX - nx) + (comZ - nz) * (comZ - nz);
+                    if (d2 < bestDistSq) {
+                        bestDistSq = d2;
+                    }
+                    break;
+                }
+            }
+        }
+        return bestDistSq < 0.0025D;
     }
 
     /**
