@@ -273,6 +273,17 @@ public class PhysicsBodyEntity extends Entity {
         // hull-vs-block contact with impulses at contact points. The r x J
         // torque makes bodies roll, topple over edges, lean on walls and
         // settle — the same emergent behaviour as Sable's voxel colliders.
+        // Supported from below: cancel gravity's dip before it happens — a
+        // resting body must never sink a hair and bob against the push-back.
+        refreshBodyBox();
+        for (ObbContact.Contact pre : collectContacts()) {
+            if (pre.normal().y > 0.7D && velocity.y <= 0.0D) {
+                velocity = new Vec3(velocity.x, 0.0D, velocity.z);
+                setDeltaMovement(velocity);
+                break;
+            }
+        }
+
         boolean grounded = false;
         for (int s = 0; s < SUBSTEPS; s++) {
             Vec3 step = getDeltaMovement().scale(1.0D / SUBSTEPS);
@@ -283,7 +294,7 @@ public class PhysicsBodyEntity extends Entity {
             List<ObbContact.Contact> contacts = collectContacts();
             if (!contacts.isEmpty()) {
                 grounded = true;
-                for (int iter = 0; iter < 2; iter++) {
+                for (int iter = 0; iter < 3; iter++) {
                     for (ObbContact.Contact c : contacts) {
                         resolveContact(c);
                     }
@@ -299,10 +310,17 @@ public class PhysicsBodyEntity extends Entity {
             double slide = 1.0D - Mth.clamp(friction * 0.45D, 0.0D, 0.55D);
             v = v.multiply(slide, 1.0D, slide);
             angularVelocity = angularVelocity.scale(1.0D - Mth.clamp(friction * 0.22D, 0.0D, 0.4D));
-            if (v.x * v.x + v.z * v.z < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD) {
-                v = new Vec3(0.0D, v.y, 0.0D);
-            }
-            if (angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD) {
+            // Full rest: a settled body stops dead — no residual bob, wobble
+            // or creep from imperfect manifold convergence. A tilted rest is
+            // excluded so the balance-breaker can still topple it over.
+            Quat snap = orientation.snappedToGrid();
+            Quat dqRest = snap.mul(orientation.conjugate());
+            double tilt = 2.0D * Math.acos(Math.min(1.0D, Math.abs(dqRest.w())));
+            if (tilt < BALANCE_START_ANGLE && v.lengthSqr() < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD
+                    && angularVelocity.lengthSqr() < 3.0E-3D) {
+                v = Vec3.ZERO;
+                angularVelocity = Vec3.ZERO;
+            } else if (angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD) {
                 angularVelocity = Vec3.ZERO;
             }
             balanceBreaker();
