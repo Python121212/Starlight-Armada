@@ -70,6 +70,12 @@ public class PhysicsBodyEntity extends Entity {
 
     /** True while a topple is in progress — sustains the tip torque. */
     private boolean toppling;
+    /** Committed topple pose (null during edge/overhang topples). */
+    private Quat toppleTarget;
+    /** Committed tip axis for edge (overhang) topples. */
+    private Vec3 toppleAxis;
+    /** Ticks the current topple has run — anti-stuck safety valve. */
+    private int toppleTicks;
     /** Game time of the last punch — combo hits roll, isolated hits shove. */
     private long lastPunchGameTime = Long.MIN_VALUE;
 
@@ -388,45 +394,77 @@ public class PhysicsBodyEntity extends Entity {
      * nearest face; hanging past its support it tips off the ledge and
      * falls. Sable's Rapier solver produces this from contact torques; here
      * the same effect is driven directly toward the lowest stable pose.
+     *
+     * A topple COMMITS to its target when it starts and keeps it until the
+     * topple finishes. Re-deriving the direction every tick made the body
+     * spin in place forever: at a two-edge corner the nearest support point
+     * alternates, and past 45 degrees the nearest grid pose alternates.
      */
     private void maybeTopple() {
-        if (getDeltaMovement().lengthSqr() >= 0.01D) {
-            toppling = false;
+        if (!onGround() || getDeltaMovement().lengthSqr() >= 0.01D) {
+            clearTopple();
             return;
         }
         // Do not disturb active rolls; a topple in progress keeps running.
         if (!toppling && angularVelocity.lengthSqr() > 0.0036D) {
             return;
         }
-        // Overhang first: while hanging past the support the body must keep
-        // tipping over the edge — the face-snap rule would fight that fall.
-        Vec3 tip = overhangTip();
-        if (tip == null) {
-            tip = snapTip();
+
+        Vec3 tip;
+        if (toppling && toppleTarget != null) {
+            tip = tipToward(toppleTarget, TOPPLE_STOP_ANGLE); // committed pose
+        } else if (toppling && toppleAxis != null) {
+            tip = overhangTip(true);                          // committed edge
+        } else {
+            // Start a new topple: hanging past the support tips off the
+            // ledge first; otherwise fall onto the nearest face.
+            tip = overhangTip(false);
+            if (tip != null) {
+                toppleAxis = tip.normalize();
+                toppleTarget = null;
+                toppling = true;
+            } else {
+                Quat target = orientation.snappedToGrid();
+                tip = tipToward(target, TOPPLE_START_ANGLE);
+                if (tip != null) {
+                    toppleTarget = target;
+                    toppleAxis = null;
+                    toppling = true;
+                }
+            }
         }
+
         if (tip != null) {
-            toppling = true;
+            // Anti-stuck: a topple that cannot finish must not run forever.
+            if (++toppleTicks > 50) {
+                clearTopple();
+                return;
+            }
             // Damped, proportional settle: the tip speed scales with the
             // remaining tilt and the spin is damped each tick, so the body
-            // eases INTO the stable pose instead of rocking past it (the
-            // old additive tip overshot and swung like a cradle forever).
+            // eases INTO the stable pose instead of rocking past it.
             angularVelocity = angularVelocity.scale(TOPPLE_DAMPING).add(tip);
             if (angularVelocity.length() > MAX_ANGULAR_SPEED) {
                 angularVelocity = angularVelocity.normalize().scale(MAX_ANGULAR_SPEED);
             }
         } else {
-            toppling = false;
+            clearTopple();
         }
     }
 
-    /** Tip torque toward the nearest face-aligned pose (falls onto a face).
-     *  Speed is proportional to the remaining tilt so it decelerates into
-     *  the pose instead of overshooting and rocking. */
-    private Vec3 snapTip() {
-        Quat target = orientation.snappedToGrid();
+    private void clearTopple() {
+        toppling = false;
+        toppleTarget = null;
+        toppleAxis = null;
+        toppleTicks = 0;
+    }
+
+    /** Tip speed toward a fixed target pose; null once reached (within
+     *  minAngle) or if the rotation is degenerate. */
+    private Vec3 tipToward(Quat target, double minAngle) {
         Quat dq = target.mul(orientation.conjugate());
         double angle = 2.0D * Math.acos(Math.min(1.0D, Math.abs(dq.w())));
-        if (angle < TOPPLE_STOP_ANGLE || (!toppling && angle < TOPPLE_START_ANGLE)) {
+        if (angle < minAngle) {
             return null;
         }
         Vec3 axis = new Vec3(dq.x(), dq.y(), dq.z());
@@ -440,8 +478,11 @@ public class PhysicsBodyEntity extends Entity {
     }
 
     /** Tip torque over the support edge when the center of mass hangs past
-     *  it (a body overhanging a ledge must tip off and fall). */
-    private Vec3 overhangTip() {
+     *  it (a body overhanging a ledge must tip off and fall). When locked,
+     *  the direction committed at topple start is kept — a re-derived
+     *  direction at a two-edge corner alternates and spins the body in
+     *  place instead of letting it fall. */
+    private Vec3 overhangTip(boolean locked) {
         AABB box = getBoundingBox();
         double comX = getX(), comZ = getZ();
         double bestDistSq = Double.MAX_VALUE;
@@ -476,15 +517,20 @@ public class PhysicsBodyEntity extends Entity {
         if (!anySupport || bestDistSq < 0.0009D) {
             return null; // no support yet (airborne) or the mass is supported
         }
-        Vec3 dir = new Vec3(comX - nearX, 0.0D, comZ - nearZ);
-        if (dir.lengthSqr() < 1.0E-9D) {
-            return null;
-        }
-        // Rotate so the overhanging side swings down: axis = overhang x down.
-        // Speed scales with how far the mass hangs past the support edge.
         double overhang = Math.sqrt(bestDistSq);
-        return dir.normalize().cross(new Vec3(0.0D, -1.0D, 0.0D)).normalize()
-                .scale(TIP_RATE * Math.min(1.0D, overhang / 0.35D));
+        Vec3 axis;
+        if (locked && toppleAxis != null) {
+            axis = toppleAxis;
+        } else {
+            Vec3 dir = new Vec3(comX - nearX, 0.0D, comZ - nearZ);
+            if (dir.lengthSqr() < 1.0E-9D) {
+                return null;
+            }
+            // Rotate so the overhanging side swings down: axis = overhang x down.
+            axis = dir.normalize().cross(new Vec3(0.0D, -1.0D, 0.0D)).normalize();
+        }
+        // Speed scales with how far the mass hangs past the support edge.
+        return axis.scale(TIP_RATE * Math.min(1.0D, overhang / 0.35D));
     }
 
     /**
