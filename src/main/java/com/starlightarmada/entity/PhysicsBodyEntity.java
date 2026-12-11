@@ -59,6 +59,16 @@ public class PhysicsBodyEntity extends Entity {
     private static final double MAX_ANGULAR_SPEED = 0.3D;
     private static final double CONTACT_TORQUE_SCALE = 0.18D;
 
+    /** Topple (tipping) torque toward a stable rest pose. */
+    private static final double TIP_RATE = 0.06D;
+    /** Tilt past this angle (radians) starts a topple (~11.5 degrees). */
+    private static final double TOPPLE_START_ANGLE = 0.20D;
+    /** A topple in progress finishes once within this angle (~5.7 degrees). */
+    private static final double TOPPLE_STOP_ANGLE = 0.10D;
+
+    /** True while a topple is in progress — sustains the tip torque. */
+    private boolean toppling;
+
     /** Server-side body description; clients parse the synced tag instead. */
     private BodyData body = BodyData.load(new CompoundTag());
 
@@ -298,6 +308,7 @@ public class PhysicsBodyEntity extends Entity {
 
         refreshBodyBox();
         unstick();
+        maybeTopple();
         syncMotion();
     }
 
@@ -342,6 +353,127 @@ public class PhysicsBodyEntity extends Entity {
         return true;
     }
 
+    /** The eight corners of the rotated hull in world space. */
+    private Vec3[] worldCorners() {
+        Vec3 pos = position();
+        AABB local = body.localBounds();
+        Vec3[] corners = new Vec3[8];
+        for (int i = 0; i < 8; i++) {
+            corners[i] = orientation.rotate(new Vec3(
+                    (i & 1) == 0 ? local.minX : local.maxX,
+                    (i & 2) == 0 ? local.minY : local.maxY,
+                    (i & 4) == 0 ? local.minZ : local.maxZ)).add(pos);
+        }
+        return corners;
+    }
+
+    /** True when any hull corner sits strictly inside a solid block. */
+    private boolean anyCornerPenetrates() {
+        for (Vec3 c : worldCorners()) {
+            AABB point = new AABB(c.x, c.y, c.z, c.x, c.y, c.z).inflate(0.005D);
+            if (!level().getBlockCollisions(this, point).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Gravity toppling: a body that comes to rest in an unstable pose must
+     * TIP OVER naturally — balanced on an edge/corner it falls onto its
+     * nearest face; hanging past its support it tips off the ledge and
+     * falls. Sable's Rapier solver produces this from contact torques; here
+     * the same effect is driven directly toward the lowest stable pose.
+     */
+    private void maybeTopple() {
+        if (getDeltaMovement().lengthSqr() >= 0.01D) {
+            toppling = false;
+            return;
+        }
+        // Do not disturb active rolls; a topple in progress keeps running.
+        if (!toppling && angularVelocity.lengthSqr() > 0.0036D) {
+            return;
+        }
+        // Overhang first: while hanging past the support the body must keep
+        // tipping over the edge — the face-snap rule would fight that fall.
+        Vec3 tip = overhangTip();
+        if (tip == null) {
+            tip = snapTip();
+        }
+        if (tip != null) {
+            toppling = true;
+            angularVelocity = angularVelocity.add(tip);
+            if (angularVelocity.length() > MAX_ANGULAR_SPEED) {
+                angularVelocity = angularVelocity.normalize().scale(MAX_ANGULAR_SPEED);
+            }
+        } else {
+            toppling = false;
+        }
+    }
+
+    /** Tip torque toward the nearest face-aligned pose (falls onto a face). */
+    private Vec3 snapTip() {
+        Quat target = orientation.snappedToGrid();
+        Quat dq = target.mul(orientation.conjugate());
+        double angle = 2.0D * Math.acos(Math.min(1.0D, Math.abs(dq.w)));
+        if (angle < TOPPLE_STOP_ANGLE || (!toppling && angle < TOPPLE_START_ANGLE)) {
+            return null;
+        }
+        Vec3 axis = new Vec3(dq.x, dq.y, dq.z);
+        if (dq.w < 0.0D) {
+            axis = axis.scale(-1.0D);
+        }
+        if (axis.lengthSqr() < 1.0E-9D) {
+            return null;
+        }
+        return axis.normalize().scale(TIP_RATE);
+    }
+
+    /** Tip torque over the support edge when the center of mass hangs past
+     *  it (a body overhanging a ledge must tip off and fall). */
+    private Vec3 overhangTip() {
+        AABB box = getBoundingBox();
+        double comX = getX(), comZ = getZ();
+        double bestDistSq = Double.MAX_VALUE;
+        double nearX = 0.0D, nearZ = 0.0D;
+        boolean anySupport = false;
+        for (int bx = (int) Math.floor(box.minX); bx <= (int) Math.floor(box.maxX); bx++) {
+            for (int bz = (int) Math.floor(box.minZ); bz <= (int) Math.floor(box.maxZ); bz++) {
+                for (int by = (int) Math.floor(box.minY) + 1; by >= (int) Math.floor(box.minY) - 1; by--) {
+                    BlockPos p = new BlockPos(bx, by, bz);
+                    net.minecraft.world.phys.shapes.VoxelShape shape =
+                            level().getBlockState(p).getCollisionShape(level(), p);
+                    if (shape.isEmpty()) {
+                        continue;
+                    }
+                    double top = p.getY() + shape.bounds().maxY;
+                    if (Math.abs(top - box.minY) > 0.12D) {
+                        continue; // not a supporting surface at the body's base
+                    }
+                    anySupport = true;
+                    double nx = Math.max(bx, Math.min(comX, bx + 1.0D));
+                    double nz = Math.max(bz, Math.min(comZ, bz + 1.0D));
+                    double d2 = (comX - nx) * (comX - nx) + (comZ - nz) * (comZ - nz);
+                    if (d2 < bestDistSq) {
+                        bestDistSq = d2;
+                        nearX = nx;
+                        nearZ = nz;
+                    }
+                    break;
+                }
+            }
+        }
+        if (!anySupport || bestDistSq < 0.0009D) {
+            return null; // no support yet (airborne) or the mass is supported
+        }
+        Vec3 dir = new Vec3(comX - nearX, 0.0D, comZ - nearZ);
+        if (dir.lengthSqr() < 1.0E-9D) {
+            return null;
+        }
+        // Rotate so the overhanging side swings down: axis = overhang x down.
+        return dir.normalize().cross(new Vec3(0.0D, -1.0D, 0.0D)).normalize().scale(TIP_RATE);
+    }
+
     /**
      * True only when the body's core is buried inside solid blocks —
      * grazing a wall or a slight clip does not count. This is the trigger
@@ -361,10 +493,11 @@ public class PhysicsBodyEntity extends Entity {
     /**
      * Terrain-contact repair (a compact stand-in for a rigid-body solver's
      * contact resolution — Sable resolves this with a native voxel collider).
-     * Any overlap with solid blocks is fixed without ever climbing walls or
-     * steps: 1) flatten the orientation (a tilted box digs into the floor),
-     * 2) a lift of at most 0.45 blocks (a full block step needs 1.0, so it
-     * can never climb one), 3) roll back to the last fully-free position.
+     * Contacts are resolved on the HULL (its corners), never on the axis-aligned
+     * box: a rolling/toppling body's box always dips into the floor, and
+     * lifting the whole box clear would hover bodies at hole edges.
+     * Floor contact rides the corners up (max 0.75 — a full step is 1.0, so it
+     * can never climb one); wall-like contact is pushed out horizontally.
      * Only deep burial gets the hard rescue: lift out or surface drop.
      */
     private void unstick() {
@@ -373,20 +506,21 @@ public class PhysicsBodyEntity extends Entity {
             return;
         }
         if (!isEmbedded()) {
-            // Partial overlap. Rolling bodies dip their rotated hull into
-            // the floor every tick — that contact must RIDE UP, never
-            // flatten (flattening kills the roll).
+            // Partial overlap. Rolling and toppling bodies dip their rotated
+            // hull into the floor every tick — that contact must RIDE ON THE
+            // CORNERS, never flatten (flattening kills the roll) and never
+            // lift the whole box (that hovers bodies at hole edges).
             if (overlappedOnlyBelow()) {
-                // Floor contact: ride up on the hull (rolling depenetration).
                 double y0 = getY();
-                for (double lift = 0.025D; lift <= 4.0D; lift += 0.025D) {
+                for (double lift = 0.025D; lift <= 0.75D; lift += 0.025D) {
                     setPos(getX(), y0 + lift, getZ());
-                    if (!overlapsSolid()) {
+                    if (!anyCornerPenetrates()) {
                         lastSafePos = position();
                         return;
                     }
                 }
                 setPos(getX(), y0, getZ());
+                return; // retry next tick
             } else {
                 // Wall-like contact: push out HORIZONTALLY. Never lifts (so
                 // it can never climb a wall or step) and never teleports the
