@@ -241,11 +241,17 @@ public class PhysicsBodyEntity extends Entity {
         if (level().isClientSide) {
             CompoundTag rot = this.entityData.get(DATA_ROT);
             if (rot != cachedRotTag) {
+                boolean first = cachedRotTag == null;
                 cachedRotTag = rot;
                 orientation = new Quat(rot.getDouble("qx"), rot.getDouble("qy"),
                         rot.getDouble("qz"), rot.getDouble("qw")).normalized();
                 angularVelocity = new Vec3(rot.getDouble("avx"), rot.getDouble("avy"), rot.getDouble("avz"));
-                prevOrientation = orientation;
+                if (first) {
+                    prevOrientation = orientation;
+                }
+                // Otherwise keep the tick-start prevOrientation so the renderer
+                // blends the previous pose into this one across the frame -
+                // stepping rotation at 20 Hz is the fine shudder.
             } else if (angularVelocity.lengthSqr() > 1.0E-8D) {
                 orientation = orientation.integrate(angularVelocity);
             }
@@ -325,13 +331,18 @@ public class PhysicsBodyEntity extends Entity {
             Quat snap = orientation.snappedToGrid();
             Quat dqRest = snap.mul(orientation.conjugate());
             double tilt = 2.0D * Math.acos(Math.min(1.0D, Math.abs(dqRest.w())));
-            if (tilt < BALANCE_START_ANGLE && massSupported()
-                    && v.lengthSqr() < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD
-                    && angularVelocity.lengthSqr() < 3.0E-3D) {
+            boolean nearRest = tilt < BALANCE_START_ANGLE && massSupported();
+            boolean quietV = v.lengthSqr() < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD;
+            if (nearRest && quietV
+                    && angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD) {
                 v = Vec3.ZERO;
                 angularVelocity = Vec3.ZERO;
-            } else if (angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD) {
-                angularVelocity = Vec3.ZERO;
+            } else if (nearRest && quietV && angularVelocity.lengthSqr() < 3.0E-3D) {
+                // Almost settled: bleed the last motion away smoothly. Snapping
+                // it to zero (or zeroing a slow roll every tick) reads as a
+                // fine shudder - gatagata.
+                v = v.scale(0.55D);
+                angularVelocity = angularVelocity.scale(0.55D);
             }
             balanceBreaker();
         }
@@ -599,8 +610,11 @@ public class PhysicsBodyEntity extends Entity {
      *  to be able to tip it off the edge and fall. */
     private boolean massSupported() {
         AABB box = getBoundingBox();
-        double comX = getX(), comZ = getZ();
-        double bestDistSq = Double.MAX_VALUE;
+        // Where the body's total mass presses down: the centre-of-mass column.
+        Vec3 com = position().add(orientation.rotate(body.centerOfMass()));
+        boolean any = false;
+        double minX = Double.MAX_VALUE, maxX = -Double.MAX_VALUE;
+        double minZ = Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;
         for (int bx = (int) Math.floor(box.minX); bx <= (int) Math.floor(box.maxX); bx++) {
             for (int bz = (int) Math.floor(box.minZ); bz <= (int) Math.floor(box.maxZ); bz++) {
                 for (int by = (int) Math.floor(box.minY) + 1; by >= (int) Math.floor(box.minY) - 1; by--) {
@@ -614,17 +628,26 @@ public class PhysicsBodyEntity extends Entity {
                     if (Math.abs(top - box.minY) > 0.12D) {
                         continue; // not a supporting surface at the body's base
                     }
-                    double nx = Math.max(bx, Math.min(comX, bx + 1.0D));
-                    double nz = Math.max(bz, Math.min(comZ, bz + 1.0D));
-                    double d2 = (comX - nx) * (comX - nx) + (comZ - nz) * (comZ - nz);
-                    if (d2 < bestDistSq) {
-                        bestDistSq = d2;
-                    }
+                    any = true;
+                    minX = Math.min(minX, bx);
+                    maxX = Math.max(maxX, bx + 1.0D);
+                    minZ = Math.min(minZ, bz);
+                    maxZ = Math.max(maxZ, bz + 1.0D);
                     break;
                 }
             }
         }
-        return bestDistSq < 0.0025D;
+        if (!any) {
+            return false;
+        }
+        // The mass is supported while the centre-of-mass column hangs over the
+        // support span (tiny margin past the edge). Past that span the body
+        // must topple - never frozen, never pulled back upright. The span
+        // test works for long hulls whose anchor block sits nowhere near the
+        // actual keel supports.
+        final double margin = 0.03D;
+        return com.x >= minX - margin && com.x <= maxX + margin
+                && com.z >= minZ - margin && com.z <= maxZ + margin;
     }
 
     /**
