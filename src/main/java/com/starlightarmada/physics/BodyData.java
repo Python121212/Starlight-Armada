@@ -250,7 +250,7 @@ public final class BodyData {
      * partial blocks contribute their real box; anything unqueryable counts
      * as a full cube.
      */
-    private static double[] shapeExtents(BlockState state) {
+    public static double[] shapeExtents(BlockState state) {
         try {
             VoxelShape shape = state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
             if (!shape.isEmpty()) {
