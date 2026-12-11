@@ -369,10 +369,15 @@ public class PhysicsBodyEntity extends Entity {
     /**
      * Per-tick damping choice plus buoyancy, fed into the engine state.
      *
+     * <p>Buoyancy is applied as Archimedes forces at submerged sample points
+     * of each block box (3x3x3 grid), summed into one force + one torque
+     * impulse. The force acts at the submerged centroid, not at the centre
+     * of mass, so a tilted floater gets the restoring torque that swings it
+     * back to a natural flat float - never frozen at a random angle.</p>
+     *
      * <p>IMPORTANT: the engine owns velocities — never write them back here.
      * The step's contact impulses (ground friction, wall response) are what
-     * make bodies stop and climb nothing; overwriting them each tick makes a
-     * body glide through walls and roll forever.</p>
+     * make bodies stop and climb nothing.</p>
      */
     private void applyFluidForces(RapierWorld world) {
         if (rapierBody == 0) {
@@ -380,12 +385,55 @@ public class PhysicsBodyEntity extends Entity {
         }
         if (isInWater()) {
             world.setDampingPerTick(rapierBody, WATER_DRAG, WATER_ANGULAR_DRAG);
-            double density = Math.max(0.05D, body.averageDensity());
-            double buoyancy = (BlockPhysicsProperties.WATER_DENSITY - density) * WATER_BUOYANCY;
-            // Same per-tick delta-v as the old engine: impulse = mass * dv.
-            world.applyImpulse(rapierBody, new double[]{0.0D, buoyancy * body.totalMass(), 0.0D});
         } else {
             world.setDampingPerTick(rapierBody, AIR_DRAG, AIR_ANGULAR_DRAG);
+        }
+        // Calibrated Archimedes: fully submerged, the summed force equals the
+        // old bulk buoyancy M * (rhoW - rhoAvg) * W exactly (rhoW = 1).
+        double rhoAvg = Math.max(0.05D, body.averageDensity());
+        double k = (BlockPhysicsProperties.WATER_DENSITY - rhoAvg) * rhoAvg
+                * WATER_BUOYANCY / BlockPhysicsProperties.WATER_DENSITY;
+        if (Math.abs(k) < 1.0E-6D) {
+            return; // neutrally buoyant: gravity and drag already own it
+        }
+        Vec3 comWorld = position().add(orientation.rotate(body.centerOfMass()));
+        double forceY = 0.0D;
+        double torqueX = 0.0D, torqueZ = 0.0D;
+        for (BodyData.Entry e : body.entries()) {
+            double[] b = BodyData.shapeExtents(e.state());
+            double ex = Math.max(1.0E-3D, b[3] - b[0]);
+            double ey = Math.max(1.0E-3D, b[4] - b[1]);
+            double ez = Math.max(1.0E-3D, b[5] - b[2]);
+            double j = BlockPhysicsProperties.WATER_DENSITY * (ex * ey * ez) / 27.0D * k;
+            if (Math.abs(j) < 1.0E-9D) {
+                continue;
+            }
+            double cx = e.x() + (b[0] + b[3]) * 0.5D;
+            double cy = e.y() + (b[1] + b[4]) * 0.5D;
+            double cz = e.z() + (b[2] + b[5]) * 0.5D;
+            for (int i = -1; i <= 1; i++) {
+                for (int jy = -1; jy <= 1; jy++) {
+                    for (int k3 = -1; k3 <= 1; k3++) {
+                        Vec3 local = new Vec3(
+                                cx + i * ex * 0.5D,
+                                cy + jy * ey * 0.5D,
+                                cz + k3 * ez * 0.5D);
+                        Vec3 p = position().add(orientation.rotate(local));
+                        BlockPos bp = new BlockPos(Mth.floor(p.x), Mth.floor(p.y), Mth.floor(p.z));
+                        if (!level().getBlockState(bp).getFluidState().is(net.minecraft.world.level.material.Fluids.WATER)) {
+                            continue;
+                        }
+                        forceY += j;
+                        // r x F with F = (0, j, 0): only x/z torque components.
+                        torqueX -= (p.z - comWorld.z) * j;
+                        torqueZ += (p.x - comWorld.x) * j;
+                    }
+                }
+            }
+        }
+        if (Math.abs(forceY) > 1.0E-9D || Math.abs(torqueX) > 1.0E-9D || Math.abs(torqueZ) > 1.0E-9D) {
+            world.applyImpulse(rapierBody, new double[]{0.0D, forceY, 0.0D});
+            world.applyTorqueImpulse(rapierBody, new double[]{torqueX, 0.0D, torqueZ});
         }
     }
 
