@@ -72,8 +72,8 @@ public class PhysicsBodyEntity extends Entity {
     private static final double PENETRATION_SLOP = 0.006D;
     /** Restitution only applies to impacts faster than this. */
     private static final double RESTITUTION_THRESHOLD = 0.35D;
-    /** Balance-breaker tip for bodies at rest in perfect unstable balance. */
-    private static final double BALANCE_TIP = 0.03D;
+    /** Gentle wobble-back rate for supported tilts at rest. */
+    private static final double BALANCE_TIP = 0.015D;
     private static final double BALANCE_START_ANGLE = 0.15D;
 
     /** Game time of the last punch — combo hits roll, isolated hits shove. */
@@ -540,6 +540,12 @@ public class PhysicsBodyEntity extends Entity {
         if (getDeltaMovement().lengthSqr() >= 0.01D || angularVelocity.lengthSqr() > 0.0036D) {
             return;
         }
+        // A body whose mass hangs past its support must NEVER be pulled back
+        // upright — the contact torque tips it over and it falls. Only a
+        // supported tilt gets a gentle wobble toward its stable pose.
+        if (!massSupported()) {
+            return;
+        }
         Quat target = orientation.snappedToGrid();
         Quat dq = target.mul(orientation.conjugate());
         double angle = 2.0D * Math.acos(Math.min(1.0D, Math.abs(dq.w())));
@@ -551,7 +557,7 @@ public class PhysicsBodyEntity extends Entity {
             axis = axis.scale(-1.0D);
         }
         if (axis.lengthSqr() > 1.0E-9D) {
-            angularVelocity = angularVelocity.add(
+            angularVelocity = angularVelocity.scale(0.85D).add(
                     axis.normalize().scale(BALANCE_TIP * Math.min(1.0D, angle / 0.35D)));
         }
     }
