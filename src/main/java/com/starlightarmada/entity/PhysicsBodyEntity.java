@@ -371,7 +371,7 @@ public class PhysicsBodyEntity extends Entity {
     private boolean anyCornerPenetrates() {
         for (Vec3 c : worldCorners()) {
             AABB point = new AABB(c.x, c.y, c.z, c.x, c.y, c.z).inflate(0.005D);
-            if (!level().getBlockCollisions(this, point).isEmpty()) {
+            for (net.minecraft.world.phys.shapes.VoxelShape ignored : level().getBlockCollisions(this, point)) {
                 return true;
             }
         }
@@ -415,12 +415,12 @@ public class PhysicsBodyEntity extends Entity {
     private Vec3 snapTip() {
         Quat target = orientation.snappedToGrid();
         Quat dq = target.mul(orientation.conjugate());
-        double angle = 2.0D * Math.acos(Math.min(1.0D, Math.abs(dq.w)));
+        double angle = 2.0D * Math.acos(Math.min(1.0D, Math.abs(dq.w())));
         if (angle < TOPPLE_STOP_ANGLE || (!toppling && angle < TOPPLE_START_ANGLE)) {
             return null;
         }
-        Vec3 axis = new Vec3(dq.x, dq.y, dq.z);
-        if (dq.w < 0.0D) {
+        Vec3 axis = new Vec3(dq.x(), dq.y(), dq.z());
+        if (dq.w() < 0.0D) {
             axis = axis.scale(-1.0D);
         }
         if (axis.lengthSqr() < 1.0E-9D) {
