@@ -2,6 +2,7 @@ package com.starlightarmada.entity;
 
 import com.starlightarmada.physics.BlockPhysicsProperties;
 import com.starlightarmada.physics.BodyData;
+import com.starlightarmada.physics.ObbContact;
 import com.starlightarmada.physics.Quat;
 import com.starlightarmada.registry.ModItems;
 import net.minecraft.core.BlockPos;
@@ -57,25 +58,21 @@ public class PhysicsBodyEntity extends Entity {
     private static final double STATIC_ANGULAR_THRESHOLD = 0.008D;
     private static final double MAX_SPEED = 3.0D;
     private static final double MAX_ANGULAR_SPEED = 0.3D;
-    private static final double CONTACT_TORQUE_SCALE = 0.18D;
 
-    /** Topple (tipping) torque toward a stable rest pose. */
-    private static final double TIP_RATE = 0.06D;
-    /** Tilt past this angle (radians) starts a topple (~8.6 degrees). */
-    private static final double TOPPLE_START_ANGLE = 0.15D;
-    /** A topple in progress finishes once within this angle (~1.7 degrees). */
-    private static final double TOPPLE_STOP_ANGLE = 0.03D;
-    /** While toppling, spin is damped this much per tick (anti-rocking). */
-    private static final double TOPPLE_DAMPING = 0.55D;
+    /** Rigid-body contact solve — the clean-room equivalent of Sable's
+     *  substepped Rapier solver: hull-vs-voxel contacts (SAT), impulses at
+     *  contact points, torque = r x J. Rolling, toppling, leaning and
+     *  falling all emerge from this instead of behaviour rules. */
+    private static final int SUBSTEPS = 4;
+    /** Soft positional correction per substep (Sable: contact springs with
+     *  frequency 40 / damping ratio 5 — this is the equivalent feel). */
+    private static final double CONTACT_CORRECTION = 0.35D;
+    /** Restitution only applies to impacts faster than this. */
+    private static final double RESTITUTION_THRESHOLD = 0.35D;
+    /** Balance-breaker tip for bodies at rest in perfect unstable balance. */
+    private static final double BALANCE_TIP = 0.03D;
+    private static final double BALANCE_START_ANGLE = 0.15D;
 
-    /** True while a topple is in progress — sustains the tip torque. */
-    private boolean toppling;
-    /** Committed topple pose (null during edge/overhang topples). */
-    private Quat toppleTarget;
-    /** Committed tip axis for edge (overhang) topples. */
-    private Vec3 toppleAxis;
-    /** Ticks the current topple has run — anti-stuck safety valve. */
-    private int toppleTicks;
     /** Game time of the last punch — combo hits roll, isolated hits shove. */
     private long lastPunchGameTime = Long.MIN_VALUE;
 
@@ -247,8 +244,8 @@ public class PhysicsBodyEntity extends Entity {
             return;
         }
 
-        // Embedded in terrain (leftover from a punch/tumble)? Rescue first.
-        unstick();
+        // Pathological burial (leftover from a punch/tumble)? Rescue first.
+        rescueIfBuried();
 
         Vec3 velocity = getDeltaMovement();
         double friction = Mth.clamp(body.averageFriction(), 0.05D, 1.0D);
@@ -269,43 +266,49 @@ public class PhysicsBodyEntity extends Entity {
 
         setDeltaMovement(velocity);
 
-        // collision-aware move, then per-axis response + contact torque
-        Vec3 attempted = velocity;
-        Vec3 before = position();
-        move(MoverType.SELF, attempted);
-        Vec3 actual = position().subtract(before);
+        // Rigid-body contact solve: integrate in substeps and resolve each
+        // hull-vs-block contact with impulses at contact points. The r x J
+        // torque makes bodies roll, topple over edges, lean on walls and
+        // settle — the same emergent behaviour as Sable's voxel colliders.
+        boolean grounded = false;
+        for (int s = 0; s < SUBSTEPS; s++) {
+            Vec3 step = getDeltaMovement().scale(1.0D / SUBSTEPS);
+            setPos(getX() + step.x, getY() + step.y, getZ() + step.z);
+            orientation = orientation.integrate(angularVelocity.scale(1.0D / SUBSTEPS));
+            refreshBodyBox();
 
-        double restitution = Mth.clamp(body.averageRestitution(), 0.0D, 1.0D);
-        double vx = velocity.x, vy = velocity.y, vz = velocity.z;
-        if (Math.abs(actual.x) < Math.abs(attempted.x) - 1.0E-4D) {
-            applyContactTorque(0, vx, velocity, restitution, friction);
-            vx = bounce(vx, restitution);
+            List<ObbContact.Contact> contacts = collectContacts();
+            if (!contacts.isEmpty()) {
+                grounded = true;
+                for (int iter = 0; iter < 2; iter++) {
+                    for (ObbContact.Contact c : contacts) {
+                        resolveContact(c);
+                    }
+                }
+                Vec3 corr = Vec3.ZERO;
+                for (ObbContact.Contact c : contacts) {
+                    corr = corr.add(c.normal().scale(c.depth() * CONTACT_CORRECTION));
+                }
+                setPos(getX() + corr.x, getY() + corr.y, getZ() + corr.z);
+            }
         }
-        if (Math.abs(actual.y) < Math.abs(attempted.y) - 1.0E-4D) {
-            applyContactTorque(1, vy, velocity, restitution, friction);
-            vy = bounce(vy, restitution);
-        }
-        if (Math.abs(actual.z) < Math.abs(attempted.z) - 1.0E-4D) {
-            applyContactTorque(2, vz, velocity, restitution, friction);
-            vz = bounce(vz, restitution);
-        }
+
+        Vec3 v = getDeltaMovement();
 
         // ground friction: slides decay by material, then static friction sticks
-        if (onGround()) {
+        if (grounded) {
             double slide = 1.0D - Mth.clamp(friction * 0.45D, 0.0D, 0.55D);
-            vx *= slide;
-            vz *= slide;
+            v = v.multiply(slide, 1.0D, slide);
             angularVelocity = angularVelocity.scale(1.0D - Mth.clamp(friction * 0.22D, 0.0D, 0.4D));
-            if (vx * vx + vz * vz < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD) {
-                vx = 0.0D;
-                vz = 0.0D;
+            if (v.x * v.x + v.z * v.z < STATIC_LINEAR_THRESHOLD * STATIC_LINEAR_THRESHOLD) {
+                v = new Vec3(0.0D, v.y, 0.0D);
             }
             if (angularVelocity.lengthSqr() < STATIC_ANGULAR_THRESHOLD * STATIC_ANGULAR_THRESHOLD) {
                 angularVelocity = Vec3.ZERO;
             }
+            balanceBreaker();
         }
 
-        Vec3 v = new Vec3(vx, vy, vz);
         if (v.length() > MAX_SPEED) {
             v = v.normalize().scale(MAX_SPEED);
         }
@@ -314,17 +317,8 @@ public class PhysicsBodyEntity extends Entity {
             angularVelocity = angularVelocity.normalize().scale(MAX_ANGULAR_SPEED);
         }
 
-        orientation = orientation.integrate(angularVelocity);
-
         refreshBodyBox();
-        unstick();
-        maybeTopple();
         syncMotion();
-    }
-
-    private static double bounce(double v, double restitution) {
-        double bounced = -v * restitution;
-        return Math.abs(bounced) < MIN_BOUNCE_SPEED ? 0.0D : bounced;
     }
 
     /** Reset any NaN/infinite state that would freeze or hide the body. */
@@ -350,187 +344,152 @@ public class PhysicsBodyEntity extends Entity {
         return false;
     }
 
-    /** True when every overlapped block lies below the body's center (floor
-     *  contact) — a wall or step block at center height makes this false. */
-    private boolean overlappedOnlyBelow() {
-        AABB box = getBoundingBox().inflate(-0.02D);
-        double centerY = getY();
-        for (net.minecraft.world.phys.shapes.VoxelShape shape : level().getBlockCollisions(this, box)) {
-            if (shape.bounds().maxY > centerY - 0.05D) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /** The eight corners of the rotated hull in world space. */
-    private Vec3[] worldCorners() {
+    /** Collect hull-vs-block contacts near the body (SAT on each sub-AABB). */
+    private List<ObbContact.Contact> collectContacts() {
+        List<ObbContact.Contact> out = new ArrayList<>();
         Vec3 pos = position();
         AABB local = body.localBounds();
-        Vec3[] corners = new Vec3[8];
-        for (int i = 0; i < 8; i++) {
-            corners[i] = orientation.rotate(new Vec3(
-                    (i & 1) == 0 ? local.minX : local.maxX,
-                    (i & 2) == 0 ? local.minY : local.maxY,
-                    (i & 4) == 0 ? local.minZ : local.maxZ)).add(pos);
-        }
-        return corners;
-    }
-
-    /** True when any hull corner sits strictly inside a solid block. */
-    private boolean anyCornerPenetrates() {
-        for (Vec3 c : worldCorners()) {
-            AABB point = new AABB(c.x, c.y, c.z, c.x, c.y, c.z).inflate(0.005D);
-            for (net.minecraft.world.phys.shapes.VoxelShape ignored : level().getBlockCollisions(this, point)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Gravity toppling: a body that comes to rest in an unstable pose must
-     * TIP OVER naturally — balanced on an edge/corner it falls onto its
-     * nearest face; hanging past its support it tips off the ledge and
-     * falls. Sable's Rapier solver produces this from contact torques; here
-     * the same effect is driven directly toward the lowest stable pose.
-     *
-     * A topple COMMITS to its target when it starts and keeps it until the
-     * topple finishes. Re-deriving the direction every tick made the body
-     * spin in place forever: at a two-edge corner the nearest support point
-     * alternates, and past 45 degrees the nearest grid pose alternates.
-     */
-    private void maybeTopple() {
-        if (!onGround() || getDeltaMovement().lengthSqr() >= 0.01D) {
-            clearTopple();
-            return;
-        }
-        // Do not disturb active rolls; a topple in progress keeps running.
-        if (!toppling && angularVelocity.lengthSqr() > 0.0036D) {
-            return;
-        }
-
-        Vec3 tip;
-        if (toppling && toppleTarget != null) {
-            tip = tipToward(toppleTarget, TOPPLE_STOP_ANGLE); // committed pose
-        } else if (toppling && toppleAxis != null) {
-            tip = overhangTip(true);                          // committed edge
-        } else {
-            // Start a new topple: hanging past the support tips off the
-            // ledge first; otherwise fall onto the nearest face.
-            tip = overhangTip(false);
-            if (tip != null) {
-                toppleAxis = tip.normalize();
-                toppleTarget = null;
-                toppling = true;
-            } else {
-                Quat target = orientation.snappedToGrid();
-                tip = tipToward(target, TOPPLE_START_ANGLE);
-                if (tip != null) {
-                    toppleTarget = target;
-                    toppleAxis = null;
-                    toppling = true;
+        Vec3 half = new Vec3((local.maxX - local.minX) * 0.5D, (local.maxY - local.minY) * 0.5D,
+                (local.maxZ - local.minZ) * 0.5D);
+        AABB box = getBoundingBox().inflate(0.05D);
+        int minX = (int) Math.floor(box.minX) - 1, minY = (int) Math.floor(box.minY) - 1, minZ = (int) Math.floor(box.minZ) - 1;
+        int maxX = (int) Math.floor(box.maxX) + 1, maxY = (int) Math.floor(box.maxY) + 1, maxZ = (int) Math.floor(box.maxZ) + 1;
+        for (int x = minX; x <= maxX; x++) {
+            for (int y = minY; y <= maxY; y++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    BlockPos p = new BlockPos(x, y, z);
+                    BlockState state = level().getBlockState(p);
+                    if (state.isAir()) {
+                        continue;
+                    }
+                    net.minecraft.world.phys.shapes.VoxelShape shape = state.getCollisionShape(level(), p);
+                    if (shape.isEmpty()) {
+                        continue;
+                    }
+                    double fr = Mth.clamp(BlockPhysicsProperties.frictionOf(state, level(), p), 0.0D, 2.0D);
+                    double re = Mth.clamp(BlockPhysicsProperties.restitutionOf(state, level(), p), 0.0D, 1.0D);
+                    for (AABB sub : shape.toAabbs()) {
+                        AABB wb = sub.move(p);
+                        if (!wb.intersects(box)) {
+                            continue;
+                        }
+                        ObbContact.Contact c = ObbContact.collide(pos, orientation, half, wb, fr, re);
+                        if (c != null) {
+                            addContactManifold(out, c, wb, pos, half);
+                        }
+                    }
                 }
             }
         }
+        return out;
+    }
 
-        if (tip != null) {
-            // Anti-stuck: a topple that cannot finish must not run forever.
-            if (++toppleTicks > 50) {
-                clearTopple();
-                return;
+    /**
+     * Face contacts get a small manifold (the support face's corners that sit
+     * over the block). A single point contact would spin a face-resting body
+     * around that corner; the 4-point manifold is symmetric and stable — and
+     * drops to 2 points over a ledge, whose r x J torque tips the body off.
+     */
+    private void addContactManifold(List<ObbContact.Contact> out, ObbContact.Contact c,
+                                    AABB block, Vec3 pos, Vec3 half) {
+        Vec3 n = c.normal();
+        Vec3[] axes = {
+                orientation.rotate(new Vec3(1.0D, 0.0D, 0.0D)),
+                orientation.rotate(new Vec3(0.0D, 1.0D, 0.0D)),
+                orientation.rotate(new Vec3(0.0D, 0.0D, 1.0D))};
+        double[] h = {half.x, half.y, half.z};
+        int best = 0;
+        double bestDot = -1.0D;
+        for (int i = 0; i < 3; i++) {
+            double d = Math.abs(n.dot(axes[i]));
+            if (d > bestDot) {
+                bestDot = d;
+                best = i;
             }
-            // Damped, proportional settle: the tip speed scales with the
-            // remaining tilt and the spin is damped each tick, so the body
-            // eases INTO the stable pose instead of rocking past it.
-            angularVelocity = angularVelocity.scale(TOPPLE_DAMPING).add(tip);
-            if (angularVelocity.length() > MAX_ANGULAR_SPEED) {
-                angularVelocity = angularVelocity.normalize().scale(MAX_ANGULAR_SPEED);
+        }
+        if (bestDot < 0.98D) {
+            out.add(c); // edge or corner contact: a single point is correct
+            return;
+        }
+        int i1 = (best + 1) % 3, i2 = (best + 2) % 3;
+        double side = Math.signum(n.dot(axes[best]));
+        Vec3 faceCenter = pos.subtract(axes[best].scale(side * h[best]));
+        int added = 0;
+        for (int s1 = -1; s1 <= 1; s1 += 2) {
+            for (int s2 = -1; s2 <= 1; s2 += 2) {
+                Vec3 point = faceCenter.add(axes[i1].scale(s1 * h[i1])).add(axes[i2].scale(s2 * h[i2]));
+                if (block.inflate(0.05D).contains(point)) {
+                    out.add(new ObbContact.Contact(n, c.depth(), point, c.friction(), c.restitution()));
+                    added++;
+                }
             }
-        } else {
-            clearTopple();
+        }
+        if (added == 0) {
+            out.add(c);
         }
     }
 
-    private void clearTopple() {
-        toppling = false;
-        toppleTarget = null;
-        toppleAxis = null;
-        toppleTicks = 0;
+    /**
+     * Impulse at one contact point: normal impulse (with restitution on fast
+     * impacts) plus Coulomb friction, both applied at the point — the r x J
+     * torque is what makes bodies roll, topple and settle like rigid bodies.
+     */
+    private void resolveContact(ObbContact.Contact c) {
+        Vec3 pos = position();
+        double invMass = 1.0D / Math.max(0.01D, body.totalMass());
+        double inertia = Math.max(0.01D, body.gyrationSquared() * body.totalMass());
+        Vec3 r = c.point().subtract(pos);
+        Vec3 v = getDeltaMovement();
+
+        Vec3 relV = v.add(angularVelocity.cross(r));
+        double vn = relV.dot(c.normal());
+        if (vn >= 0.0D) {
+            return; // separating
+        }
+        double rn = r.dot(c.normal());
+        double kNormal = invMass + (r.lengthSqr() - rn * rn) / inertia;
+        double e = (-vn > RESTITUTION_THRESHOLD) ? c.restitution() : 0.0D;
+        double jn = -(1.0D + e) * vn / kNormal;
+        Vec3 impulse = c.normal().scale(jn);
+        v = v.add(impulse.scale(invMass));
+        angularVelocity = angularVelocity.add(r.cross(impulse).scale(1.0D / inertia));
+
+        relV = v.add(angularVelocity.cross(r));
+        Vec3 vt = relV.subtract(c.normal().scale(relV.dot(c.normal())));
+        double vtLen = vt.length();
+        if (vtLen > 1.0E-5D) {
+            Vec3 tangent = vt.scale(-1.0D / vtLen);
+            double rt = r.dot(tangent);
+            double kTangent = invMass + (r.lengthSqr() - rt * rt) / inertia;
+            double jt = Math.min(vtLen / kTangent, c.friction() * Math.abs(jn));
+            Vec3 fImp = tangent.scale(jt);
+            v = v.add(fImp.scale(invMass));
+            angularVelocity = angularVelocity.add(r.cross(fImp).scale(1.0D / inertia));
+        }
+        setDeltaMovement(v);
     }
 
-    /** Tip speed toward a fixed target pose; null once reached (within
-     *  minAngle) or if the rotation is degenerate. */
-    private Vec3 tipToward(Quat target, double minAngle) {
+    /** Tiny tip toward the stable pose when a body at rest sits in perfect
+     *  unstable balance (real solvers break such equilibriums with numerical
+     *  noise; without this, a body balanced exactly on a corner stays). */
+    private void balanceBreaker() {
+        if (getDeltaMovement().lengthSqr() >= 0.01D || angularVelocity.lengthSqr() > 0.0036D) {
+            return;
+        }
+        Quat target = orientation.snappedToGrid();
         Quat dq = target.mul(orientation.conjugate());
         double angle = 2.0D * Math.acos(Math.min(1.0D, Math.abs(dq.w())));
-        if (angle < minAngle) {
-            return null;
+        if (angle < BALANCE_START_ANGLE) {
+            return;
         }
         Vec3 axis = new Vec3(dq.x(), dq.y(), dq.z());
         if (dq.w() < 0.0D) {
             axis = axis.scale(-1.0D);
         }
-        if (axis.lengthSqr() < 1.0E-9D) {
-            return null;
+        if (axis.lengthSqr() > 1.0E-9D) {
+            angularVelocity = angularVelocity.add(
+                    axis.normalize().scale(BALANCE_TIP * Math.min(1.0D, angle / 0.35D)));
         }
-        return axis.normalize().scale(TIP_RATE * Math.min(1.0D, angle / 0.35D));
-    }
-
-    /** Tip torque over the support edge when the center of mass hangs past
-     *  it (a body overhanging a ledge must tip off and fall). When locked,
-     *  the direction committed at topple start is kept — a re-derived
-     *  direction at a two-edge corner alternates and spins the body in
-     *  place instead of letting it fall. */
-    private Vec3 overhangTip(boolean locked) {
-        AABB box = getBoundingBox();
-        double comX = getX(), comZ = getZ();
-        double bestDistSq = Double.MAX_VALUE;
-        double nearX = 0.0D, nearZ = 0.0D;
-        boolean anySupport = false;
-        for (int bx = (int) Math.floor(box.minX); bx <= (int) Math.floor(box.maxX); bx++) {
-            for (int bz = (int) Math.floor(box.minZ); bz <= (int) Math.floor(box.maxZ); bz++) {
-                for (int by = (int) Math.floor(box.minY) + 1; by >= (int) Math.floor(box.minY) - 1; by--) {
-                    BlockPos p = new BlockPos(bx, by, bz);
-                    net.minecraft.world.phys.shapes.VoxelShape shape =
-                            level().getBlockState(p).getCollisionShape(level(), p);
-                    if (shape.isEmpty()) {
-                        continue;
-                    }
-                    double top = p.getY() + shape.bounds().maxY;
-                    if (Math.abs(top - box.minY) > 0.12D) {
-                        continue; // not a supporting surface at the body's base
-                    }
-                    anySupport = true;
-                    double nx = Math.max(bx, Math.min(comX, bx + 1.0D));
-                    double nz = Math.max(bz, Math.min(comZ, bz + 1.0D));
-                    double d2 = (comX - nx) * (comX - nx) + (comZ - nz) * (comZ - nz);
-                    if (d2 < bestDistSq) {
-                        bestDistSq = d2;
-                        nearX = nx;
-                        nearZ = nz;
-                    }
-                    break;
-                }
-            }
-        }
-        if (!anySupport || bestDistSq < 0.0009D) {
-            return null; // no support yet (airborne) or the mass is supported
-        }
-        double overhang = Math.sqrt(bestDistSq);
-        Vec3 axis;
-        if (locked && toppleAxis != null) {
-            axis = toppleAxis;
-        } else {
-            Vec3 dir = new Vec3(comX - nearX, 0.0D, comZ - nearZ);
-            if (dir.lengthSqr() < 1.0E-9D) {
-                return null;
-            }
-            // Rotate so the overhanging side swings down: axis = overhang x down.
-            axis = dir.normalize().cross(new Vec3(0.0D, -1.0D, 0.0D)).normalize();
-        }
-        // Speed scales with how far the mass hangs past the support edge.
-        return axis.scale(TIP_RATE * Math.min(1.0D, overhang / 0.35D));
     }
 
     /**
@@ -548,77 +507,19 @@ public class PhysicsBodyEntity extends Entity {
         }
         return false;
     }
-
     /**
-     * Terrain-contact repair (a compact stand-in for a rigid-body solver's
-     * contact resolution — Sable resolves this with a native voxel collider).
-     * Contacts are resolved on the HULL (its corners), never on the axis-aligned
-     * box: a rolling/toppling body's box always dips into the floor, and
-     * lifting the whole box clear would hover bodies at hole edges.
-     * Floor contact rides the corners up (max 0.75 — a full step is 1.0, so it
-     * can never climb one); wall-like contact is pushed out horizontally.
-     * Only deep burial gets the hard rescue: lift out or surface drop.
+     * Safety net only: the contact solver resolves overlaps every substep, so
+     * this fires just for pathological burials (a body left deep inside
+     * terrain after a punch/tumble) — roll back, lift out, or surface drop.
      */
-    private void unstick() {
+    private void rescueIfBuried() {
         if (!overlapsSolid()) {
             lastSafePos = position();
             return;
         }
         if (!isEmbedded()) {
-            // Partial overlap. Rolling and toppling bodies dip their rotated
-            // hull into the floor every tick — that contact must RIDE ON THE
-            // CORNERS, never flatten (flattening kills the roll) and never
-            // lift the whole box (that hovers bodies at hole edges).
-            if (overlappedOnlyBelow()) {
-                double y0 = getY();
-                for (double lift = 0.025D; lift <= 0.75D; lift += 0.025D) {
-                    setPos(getX(), y0 + lift, getZ());
-                    if (!anyCornerPenetrates()) {
-                        lastSafePos = position();
-                        return;
-                    }
-                }
-                setPos(getX(), y0, getZ());
-                return; // retry next tick
-            } else {
-                // Wall-like contact: push out HORIZONTALLY. Never lifts (so
-                // it can never climb a wall or step) and never teleports the
-                // body back (so it lands and rests where it falls, even
-                // leaning at an angle against terrain).
-                double x0 = getX(), y0 = getY(), z0 = getZ();
-                double best = Double.MAX_VALUE;
-                double bx = x0, bz = z0;
-                int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-                for (int[] dir : dirs) {
-                    for (double d = 0.05D; d <= 0.5D; d += 0.05D) {
-                        setPos(x0 + dir[0] * d, y0, z0 + dir[1] * d);
-                        if (!overlapsSolid()) {
-                            if (d < best) {
-                                best = d;
-                                bx = x0 + dir[0] * d;
-                                bz = z0 + dir[1] * d;
-                            }
-                            break;
-                        }
-                    }
-                }
-                setPos(bx, y0, bz);
-                if (best < Double.MAX_VALUE) {
-                    lastSafePos = position();
-                    return;
-                }
-                // Truly wedged (rare): restore the last free position.
-                if (lastSafePos != null) {
-                    setPos(lastSafePos.x, lastSafePos.y, lastSafePos.z);
-                    if (!overlapsSolid()) {
-                        clearMotion();
-                        return;
-                    }
-                }
-            }
-            return; // retry next tick
+            return; // shallow overlap: the solver pushes it out
         }
-        // Deep burial (core inside solids): hard rescue.
         if (lastSafePos != null) {
             setPos(lastSafePos.x, lastSafePos.y, lastSafePos.z);
             if (!overlapsSolid()) {
@@ -641,30 +542,6 @@ public class PhysicsBodyEntity extends Entity {
         setPos(getX(), surface + 0.5D, getZ());
         clearMotion();
         lastSafePos = position();
-    }
-
-    /**
-     * Angular impulse from a collision: the normal impulse acts at the contact
-     * point (offset from the center of mass) and the tangential friction
-     * impulse at the same point, so edge hits and slides tumble the body.
-     */
-    private void applyContactTorque(int axis, double vComp, Vec3 velocity, double restitution, double friction) {
-        if (Math.abs(vComp) < 1.0E-4D) {
-            return;
-        }
-        Vec3 axisVec = axis == 0 ? new Vec3(1.0D, 0.0D, 0.0D)
-                : axis == 1 ? new Vec3(0.0D, 1.0D, 0.0D) : new Vec3(0.0D, 0.0D, 1.0D);
-        Vec3 n = axisVec.scale(-Math.signum(vComp));
-        AABB local = body.localBounds();
-        double half = axis == 0 ? Math.max(-local.minX, local.maxX)
-                : axis == 1 ? Math.max(-local.minY, local.maxY)
-                : Math.max(-local.minZ, local.maxZ);
-        Vec3 r = n.scale(half).subtract(body.centerOfMass());
-        double jn = (1.0D + restitution) * Math.abs(vComp);
-        Vec3 vTangential = velocity.subtract(n.scale(velocity.dot(n)));
-        Vec3 jt = vTangential.scale(-Math.min(1.0D, friction * 0.55D));
-        Vec3 torque = r.cross(n.scale(jn).add(jt)).scale(CONTACT_TORQUE_SCALE / body.gyrationSquared());
-        angularVelocity = angularVelocity.add(torque);
     }
 
     /** Keep the bounding box in sync with the rotated block cluster extents. */
