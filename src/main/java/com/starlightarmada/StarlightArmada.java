@@ -1,6 +1,7 @@
 package com.starlightarmada;
 
 import com.starlightarmada.command.StarlightArmadaCommand;
+import com.starlightarmada.network.ModNetwork;
 import com.starlightarmada.physics.PhysicsPropertiesLoader;
 import com.starlightarmada.registry.ModBlocks;
 import com.starlightarmada.registry.ModCreativeTabs;
@@ -30,6 +31,7 @@ public class StarlightArmada {
         ModBlocks.register(modEventBus);
         ModEntities.register(modEventBus);
         ModCreativeTabs.register(modEventBus);
+        ModNetwork.register();
 
         MinecraftForge.EVENT_BUS.addListener(this::onAddReloadListeners);
         MinecraftForge.EVENT_BUS.addListener(StarlightArmadaCommand::register);

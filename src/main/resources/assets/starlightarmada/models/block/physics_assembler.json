@@ -1,0 +1,48 @@
+{
+  "ambientocclusion": false,
+  "textures": {
+    "base": "starlightarmada:block/physics_assembler_base",
+    "side": "starlightarmada:block/physics_assembler_side",
+    "top": "starlightarmada:block/physics_assembler_top",
+    "bottom": "starlightarmada:block/physics_assembler_bottom",
+    "knob": "starlightarmada:block/physics_assembler_knob"
+  },
+  "elements": [
+    {
+      "from": [0, 0, 0],
+      "to": [16, 3, 16],
+      "faces": {
+        "north": { "texture": "#base" },
+        "south": { "texture": "#base" },
+        "east":  { "texture": "#base" },
+        "west":  { "texture": "#base" },
+        "up":    { "texture": "#top" },
+        "down":  { "texture": "#bottom" }
+      }
+    },
+    {
+      "from": [2, 3, 2],
+      "to": [14, 13, 14],
+      "faces": {
+        "north": { "texture": "#side" },
+        "south": { "texture": "#side" },
+        "east":  { "texture": "#side" },
+        "west":  { "texture": "#side" },
+        "up":    { "texture": "#top" },
+        "down":  { "texture": "#bottom" }
+      }
+    },
+    {
+      "from": [7, 13, 7],
+      "to": [9, 17, 9],
+      "faces": {
+        "north": { "texture": "#knob" },
+        "south": { "texture": "#knob" },
+        "east":  { "texture": "#knob" },
+        "west":  { "texture": "#knob" },
+        "up":    { "texture": "#knob" },
+        "down":  { "texture": "#bottom" }
+      }
+    }
+  ]
+}

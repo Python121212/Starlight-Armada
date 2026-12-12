@@ -1,5 +1,14 @@
 {
   "itemGroup.starlightarmada": "スターライト・アーマダ",
+  "block.starlightarmada.physics_assembler": "物理アセンブラ",
   "item.starlightarmada.physics_assembler": "物理アセンブラ",
-  "starlightarmada.cannot_align": "分解できません — 置き換え先の空間がふさがっています。"
+  "starlightarmada.cannot_align": "分解できません — 置き換え先の空間がふさがっています。",
+  "starlightarmada.too_far": "分解できません — 地面から離れすぎています。",
+  "starlightarmada.limit": "ブロック数が多すぎます — 分割して組み立ててください（最大512）。",
+  "starlightarmada.no_target": "ここには組み立てるものがありません。",
+  "starlightarmada.lever.title.block": "物理アセンブラ",
+  "starlightarmada.lever.title.body": "物理コンストラクション",
+  "starlightarmada.lever.hint.assemble": "長押しして上にドラッグで組み立て",
+  "starlightarmada.lever.hint.absorb": "長押しして上にドラッグでブロック追加",
+  "starlightarmada.lever.hint.disassemble": "長押しして下にドラッグで分解"
 }
