@@ -1,5 +1,14 @@
 {
   "itemGroup.starlightarmada": "Starlight Armada",
+  "block.starlightarmada.physics_assembler": "Physics Assembler",
   "item.starlightarmada.physics_assembler": "Physics Assembler",
-  "starlightarmada.cannot_align": "Cannot disassemble — the target space is blocked."
+  "starlightarmada.cannot_align": "Cannot disassemble — the target space is blocked.",
+  "starlightarmada.too_far": "Cannot disassemble — too far from the ground.",
+  "starlightarmada.limit": "Too many blocks — assemble in stages (max 512).",
+  "starlightarmada.no_target": "Nothing to assemble here.",
+  "starlightarmada.lever.title.block": "Physics Assembler",
+  "starlightarmada.lever.title.body": "Physics Construction",
+  "starlightarmada.lever.hint.assemble": "Hold and drag up to assemble",
+  "starlightarmada.lever.hint.absorb": "Hold and drag up to add blocks",
+  "starlightarmada.lever.hint.disassemble": "Hold and drag down to disassemble"
 }

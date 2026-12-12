@@ -1,0 +1,10 @@
+{
+  "multipart": [
+    { "when": { "facing": "up" },    "apply": { "model": "starlightarmada:block/physics_assembler" } },
+    { "when": { "facing": "down" },  "apply": { "model": "starlightarmada:block/physics_assembler", "x": 180 } },
+    { "when": { "facing": "north" }, "apply": { "model": "starlightarmada:block/physics_assembler", "y": 180 } },
+    { "when": { "facing": "south" }, "apply": { "model": "starlightarmada:block/physics_assembler" } },
+    { "when": { "facing": "west" },  "apply": { "model": "starlightarmada:block/physics_assembler", "y": 90 } },
+    { "when": { "facing": "east" },  "apply": { "model": "starlightarmada:block/physics_assembler", "y": 270 } }
+  ]
+}
