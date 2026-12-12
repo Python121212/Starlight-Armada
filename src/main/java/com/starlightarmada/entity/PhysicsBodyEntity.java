@@ -832,9 +832,9 @@ public class PhysicsBodyEntity extends Entity {
         BodyData.Entry e = body.entries().get(index);
         BlockPos worldPos = worldBlocks().get(index);
         float hardness = Math.max(0.05F, e.state().getDestroySpeed(level(), worldPos));
-        boolean canHarvest = net.minecraftforge.common.ForgeHooks.canHarvestBlock(e.state(), player, level(), worldPos);
+        // Tool speed only: harvest gating (drops) is owned by loot tables.
         float speed = tool.isEmpty() ? 1.0F : Math.max(1.0F, tool.getDestroySpeed(e.state()));
-        m.progress += speed / hardness / (canHarvest ? 30.0F : 100.0F);
+        m.progress += speed / hardness / 30.0F;
         if ((tickCount & 3) == 0) {
             SoundType sound = e.state().getSoundType(level(), worldPos, player);
             level().playSound(null, worldPos, sound.getHitSound(), SoundSource.BLOCKS, 0.7F, 0.9F);
@@ -1071,7 +1071,7 @@ public class PhysicsBodyEntity extends Entity {
         }
         List<LivingEntity> candidates = level().getEntitiesOfClass(LivingEntity.class,
                 getBoundingBox().inflate(0.35D),
-                e -> !(e instanceof Player) && !e.isSpectator() && !(e instanceof PhysicsBodyEntity));
+                e -> !(e instanceof Player) && !e.isSpectator());
         for (LivingEntity e : candidates) {
             supportRider(e);
         }

@@ -32,7 +32,7 @@ public final class ClientInputEvents {
     }
 
     @SubscribeEvent
-    public static void onClickInput(InputEvent.ClickInputEvent event) {
+    public static void onClickInput(InputEvent.InteractionKeyMappingTriggered event) {
         if (!event.isAttack()) {
             return;
         }
