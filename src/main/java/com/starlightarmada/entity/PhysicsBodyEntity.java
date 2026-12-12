@@ -822,6 +822,11 @@ public class PhysicsBodyEntity extends Entity {
             return;
         }
         wake();
+        if (player.getAbilities().instabuild) {
+            // Creative: one mining packet breaks the block outright.
+            breakEntry(index, player, tool);
+            return;
+        }
         long now = level().getGameTime();
         Mining m = mining.get(player.getUUID());
         if (m == null || m.index != index || now - m.lastGameTime > 2L) {
